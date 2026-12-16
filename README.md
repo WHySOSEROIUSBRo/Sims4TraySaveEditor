@@ -1,0 +1,83 @@
+# 심즈 4 Tray 세이브 편집기
+
+[English README](README.en.md) · [베타 0.9 다운로드](release/Sims4TraySaveEditor-Beta-0.9.zip?raw=true)
+
+**버전** 베타 0.9 (v26) · **제작자** 당근빠따랄 · **작성일** 2026-12-17
+
+> 니들 스타팅 맵 만들기 편하게 해주려고. AI로 만듬. 토큰 남으면 버전 업데이트함.
+>
+> 포크든 개조든 공유든 니들 멋대로 해도 신경 안 씀. 오히려 좋아.
+
+심즈 4를 켜지 않고, 기존 세이브의 월드에 Tray 가족을 배치해 새 스타팅 세이브를 만드는 Windows 편집기입니다. 어느 집에 누가 살지 정하고, 심과 가족의 설정을 바꾼 다음 게임에서 열 수 있는 별도 슬롯으로 저장합니다.
+
+![월드 지도와 지도 도구 모음](screenshots/01-world-map.png)
+
+## 시작하기
+
+1. [베타 0.9 ZIP](release/Sims4TraySaveEditor-Beta-0.9.zip?raw=true)을 풀고 `exe/Sims4TraySaveEditor-Beta-0.9.exe`를 엽니다.
+2. 기준 세이브를 엽니다. 프로그램은 Windows 문서 폴더의 `Electronic Arts/The Sims 4` 아래에서 `saves`와 `Tray`를 읽습니다.
+3. 지도에서 부지와 가구를 선택하고 입주와 편집을 적용합니다. 배치표에서 저장할 작업을 확인할 수 있습니다.
+4. 세이브를 저장합니다. 편집기는 비어 있는 슬롯 번호에 `Slot_XXXXXXXX.save`를 만들고, 게임의 **게임 불러오기** 메뉴에서 해당 슬롯을 열 수 있습니다.
+
+공개판은 미리 등록된 Tray 가구 없이 시작합니다. 본인의 Tray 가구를 읽어 표시하며, **내 라이브러리**는 편집기에서 원하는 가구를 추가하면 채워집니다.
+
+## 베타 0.9 기능
+
+| 화면 | 할 수 있는 일 |
+| --- | --- |
+| 월드 지도 | 월드를 넘기고 부지에 마우스를 올려 윤곽을 확인합니다. 말풍선에서 부지 이름, 유형, 크기, 기본 토지가와 거주 가구를 봅니다. 확인된 가족 사진이 있으면 함께 표시합니다. |
+| 입주와 퇴거 | 빈 주거 부지나 퇴거를 예약한 주거 부지에 Tray·내 라이브러리·세이브의 미입주 가구를 배치합니다. 빠른 마을 편집은 내 라이브러리의 배치 가능한 가족을 사용합니다. |
+| 라이브러리와 가구 | `Tray`에는 아직 라이브러리에 넣지 않은 가구가, `내 라이브러리`에는 추가한 가구가, `ALL`에는 둘 다 표시됩니다. 초상을 보며 고르고, 가구원 한 명을 다른 Tray 가구에서 복사해 추가하거나 대상 가구 명단에서 빼고, 자금을 편집할 수 있습니다. |
+| 심·기술 | 심 이름과 성, 가구원 성 일괄 변경, 지원 기술의 레벨·추가·삭제, 지원 특성, 생애 단계와 경과 일수, 지원 오컬트 형태, 욕구와 임시 감정을 편집합니다. |
+| 관계와 혈연 | 다른 부지와 월드의 가구원까지 골라 우정·로맨스와 지원하는 방향성 감정을 설정합니다. DNA 족보에서 중심 심을 바꾸고 `＋` 위치로 연결하며, 일부 특수 관계를 지정할 수 있습니다. |
+| 시작 가구 | 부지 말풍선의 다이아몬드로 새 슬롯을 불러올 때 시작할 가구를 하나 고릅니다. 다른 가구를 고르면 이전 선택이 꺼지고, 선택한 다이아몬드를 다시 누르면 시작 가구를 해제합니다. |
+| 검토와 복구 | 배치표를 CSV로 내보내고, 지원하는 편집을 되돌리거나 다시 적용합니다. 변경 초안을 30초 간격으로 복구용으로 기록하며, CC·DLC 점검 결과는 TXT로 저장할 수 있습니다. 한국어와 영어 UI를 지원합니다. |
+
+## 실제 화면
+
+| 빈 부지에서 입주 시작 | DNA 족보 | 심·기술 편집 |
+| --- | --- | --- |
+| ![빈 주거 부지와 입주 메뉴](screenshots/02-vacant-lot.png) | ![초상과 연결선이 있는 혈연 족보](screenshots/03-family-tree.png) | ![기술 레벨, 특성, 상태를 설정하는 패널](screenshots/04-sim-editor.png) |
+
+## 지원 범위
+
+- 저장 쓰기는 **심즈 4 세이브 빌드 `1.129.39.1030`**을 지원합니다. **새로운 세이브 생성**도 기존 세이브를 바탕으로 새 슬롯을 만드는 기능입니다. 원본은 유지되고, 편집 결과는 새 슬롯으로 저장됩니다.
+- 입주는 검증된 일반 주거 부지를 대상으로 합니다. Tray 파일은 가구 구성과 외형 데이터를 확인한 뒤 가져옵니다. 일부 특수 상태·종족·오컬트 외형이나 참조는 검증을 통과해야 합니다. 오컬트와 모드 특성은 지원되는 범위에서 편집하며, 편집 대상 밖의 원본 필드는 보존합니다.
+- CC·DLC 점검은 설치 파일과 참조를 대조합니다. 게임에서 CC를 보려면 해당 파일이 설치되어 있어야 합니다. 건축물이나 부지 자체를 편집하는 버튼은 구현 중입니다.
+
+## 소스와 데이터 흐름
+
+`source/`는 C# WinForms 코드와 빌드에 쓰는 지도·아이콘·폰트 리소스를 담고 있습니다.
+
+```mermaid
+flowchart TD
+    Save["기준 Slot_XXXXXXXX.save"] --> Catalog["SaveCatalog → SaveSnapshot"]
+    Tray["Tray 가구 파일과 초상"] --> Library["TrayLibrary / TrayImport → TrayFamily"]
+    Map["지도 매핑·DLC·설치 CC 참조"] --> UI["PlannerForm과 편집 패널"]
+    Catalog --> UI
+    Library --> UI
+    UI --> Draft["Placement / EditorSaveChange"]
+    Draft --> Preview["지도 미리보기·배치표·복구 초안"]
+    Save --> Write["EditorSaveWriter / SlotCopy"]
+    Draft --> Write
+    Write --> NewSave["검증된 새 Slot_XXXXXXXX.save"]
+```
+
+| 코드 | 입력과 출력 |
+| --- | --- |
+| [Program.cs](source/Program.cs), [SaveCatalog.cs](source/SaveCatalog.cs) | `Program`이 문서 폴더를 찾고 편집기를 시작합니다. `SaveCatalog.Load`는 DBPF 세이브를 읽어 월드·부지·가구·심과 기준 파일의 지문이 담긴 `SaveSnapshot`을 만듭니다. |
+| [TrayLibrary.cs](source/TrayLibrary.cs), [TrayImport.cs](source/TrayImport.cs) | `.householdbinary`와 연결된 자료에서 `TrayFamily`와 초상 경로를 읽고, 입주·멤버 복사 전에 가구원과 외형 참조를 검사합니다. |
+| [PhotoCatalog.cs](source/PhotoCatalog.cs), [MapCanvas.cs](source/MapCanvas.cs), [FamilyDependencyAudit.cs](source/FamilyDependencyAudit.cs) | 지도 좌표와 세이브 부지 ID를 매핑해 클릭 영역을 표시하고, 설치 파일을 읽어 CC·DLC 참조의 점검 결과를 만듭니다. |
+| [PlannerForm.cs](source/PlannerForm.cs), [PlannerTrayMemberWorkspace.cs](source/PlannerTrayMemberWorkspace.cs), [RelationshipWorkspace.cs](source/RelationshipWorkspace.cs), [GenealogyWorkspace.cs](source/GenealogyWorkspace.cs), [SimSkillsWorkspace.cs](source/SimSkillsWorkspace.cs) | 선택한 부지와 심, 입력한 값을 `Placement`와 `EditorSaveChange`로 기록합니다. 저장된 심은 세이브 ID로, 아직 가져오지 않은 심은 Tray 파일과 그 안의 심 ID로 구분합니다. |
+| [EditorSaveWriter.cs](source/EditorSaveWriter.cs), [EditorSaveWriterWire.cs](source/EditorSaveWriterWire.cs), [SlotCopy.cs](source/SlotCopy.cs) | 기준 지문과 작업을 검증하고, 필요한 경우 새 심·가구 ID를 배정해 서로의 참조를 연결합니다. 수정 대상 밖의 protobuf 필드를 보존하고, 임시로 쓴 결과를 확인한 뒤 새 슬롯으로 옮깁니다. |
+| [PlannerDraftHistory.cs](source/PlannerDraftHistory.cs), [DraftRecoveryStore.cs](source/DraftRecoveryStore.cs) | 작업 이력과 복구 체크포인트를 관리합니다. 복구할 때 기준 세이브가 초안에 기록된 파일과 일치하는지 확인합니다. |
+
+### 재빌드
+
+64비트 Windows, .NET Framework 컴파일러, Node.js가 필요합니다. 저장소 루트에서 PowerShell로 실행합니다.
+
+```powershell
+& .\source\Build-Editor.ps1 -OutputPath .\Sims4TraySaveEditor-Beta-0.9.exe
+```
+
+지도 출처는 [지도 데이터](source/MapPhotoMapping.json), 글꼴 조건은 [LINE Seed KR 라이선스](source/fonts/LINESeedKR-OFL.txt)를 참고하세요. 제작자의 포크·개조·공유 허용은 이 프로젝트의 코드에 대한 안내입니다.
