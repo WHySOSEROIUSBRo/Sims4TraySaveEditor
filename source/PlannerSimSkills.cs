@@ -55,7 +55,7 @@ namespace SimsTrayPlanner
             var removed = RemovedWorkspaceMembers(resident, subject.Reservation);
             var edits = PendingToolEdits(subject);
             IDictionary<ulong, string> portraits = subject.IsTray ? subject.Tray.SimThumbnailPaths :
-                TrayLibrary.FindResidentSimThumbnails(subject.Family, tray, true);
+                ResidentSimPortraits(subject.Family);
             var entries = new List<SimSkillsEntry>();
             foreach (var sim in subject.Family.Roster.Where(item => item.Id != 0 && !removed.Contains(item.Id))) {
                 string portrait;

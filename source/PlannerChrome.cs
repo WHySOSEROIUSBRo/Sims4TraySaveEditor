@@ -117,7 +117,7 @@ namespace SimsTrayPlanner
             worldButton.Click += (sender, args) => SelectWorldMenu();
             previous.Click += (sender, args) => Navigate(-1);
             next.Click += (sender, args) => Navigate(1);
-            newSave.Click += async (sender, args) => await CreateSave();
+            newSave.Click += async (sender, args) => await CreateDefaultSave();
             saveChanges.Click += async (sender, args) => await CreateSave();
             loadSave.Click += async (sender, args) => await PickSave();
             libraryMenu.Click += async (sender, args) => await ManageLibrary();
@@ -184,7 +184,7 @@ namespace SimsTrayPlanner
             SetTip(englishButton, "English");
             SetTip(draftHistoryButton, L("되돌리기·다시 적용\n이 세이브의 최근 편집을 되돌리거나 복원합니다.",
                 "Undo and redo\nUndo or restore recent edits for this save."));
-            SetTip(newSave, L("새로운 세이브 생성\n기준 세이브를 빈 슬롯에 복제합니다.", "New save\nCopy the source save to an unused slot."));
+            SetTip(newSave, L("새로운 세이브 생성\n기본 NPC가 사는 새 마을을 엽니다.", "New save\nStart a new world with the default households."));
             SetTip(saveChanges, L("세이브 저장하기\n입주 예약과 변경을 새 슬롯에 저장합니다.", "Save changes\nWrite queued moves and edits to a new slot."));
             SetTip(loadSave, L("세이브 불러오기\n편집할 세이브 파일을 엽니다.", "Load save\nChoose a save file to edit."));
             SetTip(libraryMenu, L("캐릭터 라이브러리\nTray 가족 미리보기와 라이브러리를 관리합니다.", "Household library\nManage your Tray households and library."));

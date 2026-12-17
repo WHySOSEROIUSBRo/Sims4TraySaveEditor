@@ -213,7 +213,7 @@ namespace SimsTrayPlanner
             var removedIds = RemovedWorkspaceMembers(resident, reservedHere ? existing : null);
             var detail = new FamilyWorkspaceDetail {
                 Key = key, Name = resident == null ? (existing != null ? existing.DisplayName : candidate.Name) : ScheduledHouseholdName(resident),
-                ThumbnailPath = resident == null ? candidate.ThumbnailPath : TrayLibrary.FindResidentThumbnail(resident, tray),
+                ThumbnailPath = resident == null ? candidate.ThumbnailPath : ResidentHouseholdPortrait(resident),
                 Funds = funds.HasValue ? "§" + funds.Value.ToString("N0") + (editedFunds.HasValue ? L(" · 변경 예정", " · Queued") : "") :
                     L("확인되지 않음", "Unknown"),
                 Summary = resident == null ? LF("Tray · {0}명{1}", "Tray · {0} Sims{1}", candidate.Members.Count,
@@ -229,6 +229,7 @@ namespace SimsTrayPlanner
                 Issues = L("선택한 가족의 CC · DLC 확인", "Check this household’s CC and DLC")
             };
             IList<SavedSim> roster = resident == null ? (IList<SavedSim>)candidate.Sims : resident.Roster;
+            var portraits = resident == null ? candidate.SimThumbnailPaths : ResidentSimPortraits(resident);
             var relationRoster = resident == null && removedIds.Count != 0
                 ? (IList<SavedSim>)roster.Where(sim => !removedIds.Contains(sim.Id)).ToList() : roster;
             int finalMemberCount = roster.Count - removedIds.Count + additions.Length;
@@ -264,8 +265,11 @@ namespace SimsTrayPlanner
                 }
                 var edits = memberEdits.Where(item => item.SimId == sim.Id).ToList();
                 var renamed = edits.LastOrDefault(item => item.FirstName != null || item.LastName != null);
+                string thumbnail;
+                portraits.TryGetValue(sim.Id, out thumbnail);
                 detail.Members.Add(new FamilyWorkspaceMember {
                     Key = (sim.Id == 0 ? (ulong)index : sim.Id).ToString(CultureInfo.InvariantCulture),
+                    ThumbnailPath = thumbnail,
                     CanRemove = canRemove && sim.Id != 0 &&
                         (resident != null ? roster.Count - removedIds.Count > 1 : finalMemberCount > 1),
                     Name = renamed == null ? sim.Name : ((renamed.FirstName ?? sim.FirstName) + " " + (renamed.LastName ?? sim.LastName)).Trim(),

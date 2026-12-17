@@ -12,7 +12,7 @@ namespace SimsTrayPlanner
     internal sealed class SaveSnapshot
     {
         public string Path, Build, Label, Fingerprint;
-        public ulong SlotId, ActiveHouseholdId;
+        public ulong SlotId, ActiveHouseholdId, AccountId;
         public List<LotEntry> Lots = new List<LotEntry>();
         public List<ExistingFamily> Families = new List<ExistingFamily>();
         internal readonly Dictionary<ulong, SavedSim> SimsById = new Dictionary<ulong, SavedSim>();
@@ -111,10 +111,10 @@ namespace SimsTrayPlanner
             string fullPath = Path.GetFullPath(file);
             byte[] container = File.ReadAllBytes(fullPath);
             Message root = Message.Parse(Data(container));
-            Message slot = root.Child(2);
+            Message slot = root.Child(2), account = root.Child(3);
             var snapshot = new SaveSnapshot {
                 Path = fullPath,
-                Build = root.Child(3).Text(10),
+                Build = account.Text(10), AccountId = account.Number(1),
                 Label = NameOr(slot.Text(9), Path.GetFileName(fullPath)),
                 Fingerprint = Sha256(container),
                 SlotId = slot.Number(1), ActiveHouseholdId = slot.Number(11)

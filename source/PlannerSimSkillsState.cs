@@ -69,8 +69,11 @@ namespace SimsTrayPlanner
                     "Life-stage changes are available for human-bodied Sims who are teens or older.")
             };
             foreach (var option in SimLifeStageCatalog.Options) {
+                string reason = SimLifeStageCatalog.Check(entry.Sim, option.Id);
+                if (reason == null && option.Id == SimLifeStageCatalog.Teen && baseAge != option.Id && saved != null)
+                    reason = SimLifeStageCatalog.TeenCareerProblem(saved.TeenCareerCompatibility);
                 stage.Options.Add(new SimSkillsStateOption { Value = option.Id, Label = L(option.Korean, option.English),
-                    BlockReason = SimLifeStageCatalog.Check(entry.Sim, option.Id) });
+                    BlockReason = reason });
             }
             stage.CanEdit = CompatibleSave && (shownAge != baseAge ||
                 stage.Options.Any(option => option.Value != baseAge && option.BlockReason == null));

@@ -121,7 +121,7 @@ namespace SimsTrayPlanner
             var applied = new List<AppliedSocialRelationship>();
             if (requests.Length == 0) return applied;
             var gameplay = EnsureChild(records.Root.Message(2, true), 8);
-            var tree = FamilyTree(records);
+            var tree = ReadPreliveFamilyTree(records.Root, FamilyTree(records), records.Sims);
             foreach (var request in requests)
             {
                 ulong firstId = ResolveSocialSim(request.First, imports, addedMembers),
@@ -223,6 +223,7 @@ namespace SimsTrayPlanner
         private static bool HaveSocialKinship(EditorSaveMessage tree, EditorSaveMessage pair, ulong first, ulong second)
         {
             return (tree != null && AreRelatedByBlood(tree, first, second)) || HasRelationBit(pair, 3, SiblingBit) ||
+                HasRelationBit(pair, 3, HalfSiblingBit) || HasRelationBit(pair, 3, StepSiblingBit) ||
                 HasRelationBit(pair, 4, ParentBit) || HasRelationBit(pair, 4, ChildBit) ||
                 HasRelationBit(pair, 5, ParentBit) || HasRelationBit(pair, 5, ChildBit) ||
                 HasRelationBit(pair, 4, ParentSiblingSpouseBit) || HasRelationBit(pair, 5, ParentSiblingSpouseBit);

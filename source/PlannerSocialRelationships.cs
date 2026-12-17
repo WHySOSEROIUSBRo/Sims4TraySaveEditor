@@ -124,7 +124,8 @@ namespace SimsTrayPlanner
         {
             foreach (var link in baseline)
                 yield return new FamilyRelationshipChange { First = new SocialSimReference { SimId = link.FirstId },
-                    Second = new SocialSimReference { SimId = link.SecondId }, Operation = link.Operation, Maternal = link.Maternal };
+                    Second = new SocialSimReference { SimId = link.SecondId }, Operation = link.Operation,
+                    Maternal = link.Maternal, IsDerived = link.IsDerived };
             var sources = Queue().Select(TraySource).Concat(new[] { extraFamily }).Where(source => source != null).Distinct();
             foreach (var source in sources) {
                 var reservation = Queue().FirstOrDefault(placement => TraySource(placement) == source);
@@ -157,7 +158,7 @@ namespace SimsTrayPlanner
                 var memberEdits = resident != null ? HouseholdEdits(resident).ToArray() :
                     occupancy.Reservation.MemberEdits ?? new EditorSaveChange[0];
                 var portraits = !includePortraits ? null :
-                    resident != null ? TrayLibrary.FindResidentSimThumbnails(resident, tray) : trayFamily.SimThumbnailPaths;
+                    resident != null ? ResidentSimPortraits(resident) : trayFamily.SimThumbnailPaths;
                 string householdPhoto = includePortraits ? ProjectedPhoto(occupancy) : null;
                 var roster = resident != null ? resident.Roster : trayFamily.Sims;
                 var removed = RemovedWorkspaceMembers(resident, occupancy.Reservation);

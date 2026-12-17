@@ -202,13 +202,13 @@ namespace SimsTrayPlanner
             var result = new TrayImport();
             Member rosterAnchor = null;
             byte[] anchorInput = null;
-            if (members.All(member => member.Source.Number(8, 0) == 4))
+            if (!members.Any(CanLeadHousehold))
             {
                 foreach (var addition in additions ?? Enumerable.Empty<TrayMemberAddition>())
                 {
                     byte[] input;
                     Member donor = ReadDonor(addition.DonorPath, addition.DonorSha256, addition.DonorSimId, out input);
-                    if (donor.Source.Number(8, 0) == 4) continue;
+                    if (!CanLeadHousehold(donor)) continue;
                     rosterAnchor = donor;
                     anchorInput = input;
                     result.RosterAnchorRequest = addition.WorkId;
@@ -227,7 +227,9 @@ namespace SimsTrayPlanner
 
             ulong lastOriginal = candidate.FamilyData.Number(3, 0);
             Member last;
-            ulong active = rosterAnchor != null ? rosterAnchor.NewId : originalMembers.TryGetValue(lastOriginal, out last) ? last.NewId : members[0].NewId;
+            ulong active = rosterAnchor != null ? rosterAnchor.NewId :
+                originalMembers.TryGetValue(lastOriginal, out last) && last.Source.Number(60, 0) <= 1 ? last.NewId :
+                members.First(CanLeadHousehold).NewId;
             result.Household = Empty();
             result.Household.SetNumber(1, 1, account);
             result.Household.SetNumber(2, 1, result.HouseholdId);
@@ -320,10 +322,15 @@ namespace SimsTrayPlanner
             if (members.Count == 0)
                 throw new InvalidDataException(EditorLocale.Text("입주 명단에는 심이 한 명 이상 있어야 합니다.",
                     "At least one Sim needs to remain in the move-in household."));
-            if (members.All(member => member.Source.Number(8, 0) == 4))
+            if (!members.Any(CanLeadHousehold))
                 throw new InvalidDataException(EditorLocale.Text(
-                    "어린이를 입주시키려면 같은 가구에 청소년 이상의 심이 있어야 합니다.",
-                    "A household with children must include at least one Sim who is a teen or older."));
+                    "어린이나 반려동물이 입주하려면 같은 가구에 청소년 이상의 사람 심이 있어야 합니다.",
+                    "A household with children or pets needs at least one human Sim who is a teen or older."));
+        }
+
+        private static bool CanLeadHousehold(Member member)
+        {
+            return member.Source.Number(60, 0) <= 1 && member.Source.Number(8, 0) >= 8;
         }
 
         private static void ValidateFamilyName(string name)
@@ -372,12 +379,21 @@ namespace SimsTrayPlanner
             if (member.OriginalId == 0 || (gender != 4096 && gender != 8192))
                 throw new InvalidDataException(EditorLocale.Text("심 ID 또는 외형의 성별 데이터를 확인할 수 없습니다.",
                     "The Sim ID or CAS gender data could not be verified."));
-            if ((species != 1 && species != 0) || (age != 4 && age != 8 && age != 16 && age != 32 && age != 64))
-                throw new InvalidDataException(EditorLocale.Text("어린이부터 노인까지의 인간 심을 가져올 수 있습니다.",
-                    "Import supports human Sims from child through elder."));
+            // Dogs, cats and small dogs use Child for the puppy or kitten stage.
+            bool supportedAge = age == 4 || age == 32 || age == 64 || (species <= 1 && (age == 8 || age == 16));
+            if (species > 4 || !supportedAge)
+                throw new InvalidDataException(EditorLocale.Text("어린이 이상의 사람 심과 개·고양이를 가져올 수 있습니다.",
+                    "Import supports human Sims from child through elder, dogs and cats."));
             string firstName = source.Text(5), lastName = source.Text(6);
-            if (String.IsNullOrWhiteSpace(firstName) || source.Number(49, 0) != 0 || source.Number(55, 0) != 0 || source.Number(56, 0) != 0)
-                throw new InvalidDataException("심의 원문 이름 또는 현지화 이름 상태를 확인할 수 없습니다.");
+            ulong nameKey = source.Number(49, 0), firstNameKey = source.Number(55, 0), lastNameKey = source.Number(56, 0);
+            if (String.IsNullOrWhiteSpace(firstName))
+                throw new InvalidDataException(nameKey != 0 || firstNameKey != 0
+                    ? EditorLocale.Text("이 심의 번역용 이름 키는 있지만 족보에 사용할 원문 이름이 없습니다.",
+                        "This Sim has a localized name key but no literal first name for the family tree.")
+                    : EditorLocale.Text("Tray에 심의 이름이 없습니다.", "The Tray Sim has no first name."));
+            if ((nameKey != 0 || lastNameKey != 0) && String.IsNullOrWhiteSpace(lastName))
+                throw new InvalidDataException(EditorLocale.Text("이 심의 번역용 이름 키는 있지만 족보에 사용할 원문 성이 없습니다.",
+                    "This Sim has a localized name key but no literal surname for the family tree."));
             if (keepRelationships && (source.Number(68, 1) != 0 || !EmptyMessage(source.Message(72))))
                 throw new InvalidDataException("약혼이나 연인 관계를 이 등록 경로로 이관할 수 없습니다.");
             if (source.Number(62, 0) != 0 || source.Messages(75).Any())
@@ -499,8 +515,10 @@ namespace SimsTrayPlanner
         private static EditorSaveMessage MakeSim(Member member, Dictionary<ulong, Member> originals, ulong family)
         {
             // CAS appearance, outfits, traits and raw skill XP have no resident/zone identity fields.
+            // The Sim keeps the game's localized name keys. The tree mirrors the literal names.
+            // Coat layers and breed names use CAS tuning IDs and literal text, with no Sim or lot references.
             var sim = member.Source.SelectFields(5, 6, 7, 8, 9, 10, 11, 12, 13, 18, 21, 28, 29, 34,
-                38, 39, 53, 54, 57, 60, 67, 69, 76);
+                38, 39, 49, 53, 54, 55, 56, 57, 60, 63, 64, 65, 67, 69, 76);
             sim.SetNumber(1, 1, member.NewId);
             sim.SetNumber(4, 1, family);
             sim.SetNumber(15, 1, member.Partner == 0 ? 0 : originals[member.Partner].NewId);
@@ -571,7 +589,7 @@ namespace SimsTrayPlanner
                 EditorSaveMessage original, edited, oldNode, newNode;
                 if (!Sims.TryGetValue(simId, out original) || !sims.TryGetValue(simId, out edited) ||
                     !tree.TryGetValue(simId, out oldNode) || !nodes.TryGetValue(simId, out newNode) ||
-                    !SameExcept(original, edited, 5, 6, 15, 30) ||
+                    !SameExcept(original, edited, 5, 6, 15, 30, 49, 55, 56) ||
                     !SameExcept(original.Message(30, true), edited.Message(30, true), 13, 14) ||
                     !SameExcept(oldNode, newNode, 2, 3, 4, 5))
                     throw new InvalidDataException(EditorLocale.Text("Tray 편집 중 외형이나 변경 대상이 아닌 기록이 달라졌습니다.",
@@ -600,7 +618,8 @@ namespace SimsTrayPlanner
             var attributes = new List<int>();
             if (commodityEdited) attributes.Add(2);
             if (traitsEdited) attributes.Add(10);
-            if (ageEdited && original.Number(8, 0) == SimLifeStageCatalog.Teen) attributes.Add(12);
+            if (ageEdited && (original.Number(8, 0) == SimLifeStageCatalog.Teen || change.AgeStage == SimLifeStageCatalog.Teen))
+                attributes.Add(12);
             if (occultEdited) attributes.Add(17);
             if (attributes.Count != 0) allowed.Add(30);
             if (!SameExcept(original, edited, allowed.ToArray()) ||

@@ -39,9 +39,9 @@ namespace SimsTrayPlanner
         internal bool HasFamilyConnection(SocialSimReference first, SocialSimReference second)
         {
             var links = Links.ToArray();
-            if (links.Any(link => SpecialFamilyLinks.IsSpecial(link.Operation) &&
+            if (links.Any(link => (SpecialFamilyLinks.IsSpecial(link.Operation) || Sibling(link)) &&
                 SocialPairs.IsSameSim(Other(link, first), second))) return true;
-            var parents = links.Where(link => link.Operation == SimRelationEdit.AddParent).ToArray();
+            var parents = links.Where(Parent).ToArray();
             var firstFamily = Ancestors(first, parents);
             var secondFamily = Ancestors(second, parents);
             return firstFamily.Overlaps(secondFamily);
@@ -119,6 +119,11 @@ namespace SimsTrayPlanner
                     if (HasFamilyConnection(change.First, change.Second))
                         return L("가족 관계로 연결된 두 심을 배우자로 연결할 수 없습니다.", "Related Sims cannot be linked as spouses.");
                 }
+                else if (Sibling(change)) {
+                    if (HasFamilyConnection(change.First, change.Second) || links.Any(link =>
+                        Spouse(link) && SocialPairs.IsSameSim(Other(link, change.First), change.Second)))
+                        return L("두 심의 기존 가족 관계를 먼저 확인하세요.", "Check the Sims’ existing family relationship first.");
+                }
                 else if (SpecialFamilyLinks.IsParentSiblingSpouse(change.Operation)) {
                     if (links.Any(link => Spouse(link) && Other(link, change.Second) != null))
                         return L("선택한 심에게 이미 배우자가 있습니다. 배우자 연결을 먼저 확인하세요.",
@@ -128,10 +133,12 @@ namespace SimsTrayPlanner
                 }
                 else if (SpecialFamilyLinks.IsCousin(change.Operation) && HasFamilyConnection(change.First, change.Second))
                     return L("두 심은 이미 가족 관계로 연결되어 있습니다.", "These Sims are already related.");
-                else if (change.Operation == SimRelationEdit.AddParent) {
-                    var parents = links.Where(link => link.Operation == SimRelationEdit.AddParent).ToArray();
+                else if (Parent(change)) {
+                    var parents = links.Where(Parent).ToArray();
                     if (links.Any(link => Spouse(link) && SocialPairs.IsSameSim(Other(link, change.First), change.Second)))
                         return L("배우자는 부모나 자녀로 연결할 수 없습니다.", "A spouse cannot also be a parent or child.");
+                    if (links.Any(link => Sibling(link) && SocialPairs.IsSameSim(Other(link, change.First), change.Second)))
+                        return L("형제자매는 서로의 부모나 자녀로 연결할 수 없습니다.", "Siblings cannot also be parent and child.");
                     if (Ancestors(change.Second, parents).Contains(SocialPairs.SimKey(change.First)))
                         return L("이 연결은 족보에서 부모와 자녀를 순환시킵니다.", "This would create a parent–child loop.");
                     if (parents.Count(link => SocialPairs.IsSameSim(link.First, change.First)) >= 2)
@@ -164,7 +171,7 @@ namespace SimsTrayPlanner
                 String.Equals(first.Reference.TrayFile, second.Reference.TrayFile, StringComparison.OrdinalIgnoreCase);
         }
 
-        private static bool HasSpouse(IEnumerable<FamilyRelationshipChange> links, SocialSimReference sim)
+        internal static bool HasSpouse(IEnumerable<FamilyRelationshipChange> links, SocialSimReference sim)
         {
             return links.Any(link => Spouse(link) ? Other(link, sim) != null :
                 SpecialFamilyLinks.IsParentSiblingSpouse(link.Operation) && SocialPairs.IsSameSim(link.Second, sim));
@@ -180,15 +187,46 @@ namespace SimsTrayPlanner
         {
             return link.Operation == SimRelationEdit.AddSpouse || link.Operation == SimRelationEdit.RemoveSpouse;
         }
+
+        internal static bool Sibling(FamilyRelationshipChange link)
+        {
+            return link.Operation == SimRelationEdit.AddSibling || link.Operation == SimRelationEdit.RemoveSibling ||
+                StepSibling(link) || AdoptedSibling(link);
+        }
+
+        internal static bool StepSibling(FamilyRelationshipChange link)
+        {
+            return link.Operation == SimRelationEdit.AddStepSibling || link.Operation == SimRelationEdit.RemoveStepSibling;
+        }
+
+        internal static bool AdoptedSibling(FamilyRelationshipChange link)
+        {
+            return link.Operation == SimRelationEdit.AddAdoptedSibling || link.Operation == SimRelationEdit.RemoveAdoptedSibling;
+        }
+
+        internal static bool AdoptedParent(FamilyRelationshipChange link)
+        {
+            return link.Operation == SimRelationEdit.AddAdoptedChild || link.Operation == SimRelationEdit.RemoveAdoptedChild;
+        }
+
+        internal static bool Parent(FamilyRelationshipChange link)
+        {
+            return link.Operation == SimRelationEdit.AddParent || link.Operation == SimRelationEdit.RemoveParent || AdoptedParent(link);
+        }
         internal static bool Adding(FamilyRelationshipChange link)
         {
             return link.Operation == SimRelationEdit.AddSpouse || link.Operation == SimRelationEdit.AddParent ||
+                link.Operation == SimRelationEdit.AddSibling || link.Operation == SimRelationEdit.AddStepSibling ||
+                link.Operation == SimRelationEdit.AddAdoptedSibling || link.Operation == SimRelationEdit.AddAdoptedChild ||
                 SpecialFamilyLinks.IsAdding(link.Operation);
         }
         private static string Key(FamilyRelationshipChange link)
         {
             string pair = SocialPairs.SimKey(link.First) + "|" + SocialPairs.SimKey(link.Second);
             if (Spouse(link)) return "S|" + SocialPairs.PairKey(link.First, link.Second);
+            if (Sibling(link)) return (StepSibling(link) ? "YS|" : AdoptedSibling(link) ? "YA|" : "Y|") +
+                SocialPairs.PairKey(link.First, link.Second);
+            if (AdoptedParent(link)) return "PA|" + pair;
             if (SpecialFamilyLinks.IsCousin(link.Operation)) return "C|" + SocialPairs.PairKey(link.First, link.Second);
             if (!SpecialFamilyLinks.IsSpecial(link.Operation)) return "P|" + pair;
             string kind = SpecialFamilyLinks.IsGrandparent(link.Operation) ? "G|" :

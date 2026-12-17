@@ -10,7 +10,9 @@ namespace SimsTrayPlanner
     internal enum SimRelationEdit {
         None, AddSpouse, RemoveSpouse, AddParent, RemoveParent,
         AddGrandparent, RemoveGrandparent, AddParentSibling, RemoveParentSibling,
-        AddParentSiblingSpouse, RemoveParentSiblingSpouse, AddCousin, RemoveCousin
+        AddParentSiblingSpouse, RemoveParentSiblingSpouse, AddCousin, RemoveCousin,
+        AddSibling, RemoveSibling, AddStepSibling, RemoveStepSibling,
+        AddAdoptedChild, RemoveAdoptedChild, AddAdoptedSibling, RemoveAdoptedSibling
     }
 
     internal sealed class EditorSaveChange
@@ -56,13 +58,27 @@ namespace SimsTrayPlanner
         internal static void Write(string source, string target, uint nextSlot, string expectedSourceSha256,
             IEnumerable<EditorSaveChange> requested)
         {
+            WriteCore(source, target, nextSlot, expectedSourceSha256, requested, null);
+        }
+
+        internal static SavedTrayLinks WriteWithTrayLinks(string source, string target, uint nextSlot, string expectedSourceSha256,
+            IEnumerable<EditorSaveChange> requested)
+        {
+            var links = new SavedTrayLinks();
+            WriteCore(source, target, nextSlot, expectedSourceSha256, requested, links);
+            return links;
+        }
+
+        private static void WriteCore(string source, string target, uint nextSlot, string expectedSourceSha256,
+            IEnumerable<EditorSaveChange> requested, SavedTrayLinks links)
+        {
             EditorSaveChange[] changes = CheckRequests(expectedSourceSha256, requested);
             if (changes.Length == 0)
             {
                 SlotCopy.Write(source, target, nextSlot, expectedSourceSha256, null);
                 return;
             }
-            SlotCopy.Write(source, target, nextSlot, expectedSourceSha256, raw => Apply(raw, changes));
+            SlotCopy.Write(source, target, nextSlot, expectedSourceSha256, raw => Apply(raw, changes, links));
         }
 
         internal static void Validate(string source, string expectedSourceSha256, IEnumerable<EditorSaveChange> requested)
@@ -193,11 +209,14 @@ namespace SimsTrayPlanner
                 throw new InvalidDataException("이름 또는 설명의 내용이 저장 가능한 범위를 벗어났습니다.");
         }
 
-        private static byte[] Apply(byte[] data, EditorSaveChange[] changes)
+        private static byte[] Apply(byte[] data, EditorSaveChange[] changes, SavedTrayLinks links = null)
         {
             var before = new SaveRecords(data);
             if (before.Account.Text(10) != SupportedBuild)
                 throw new InvalidDataException("이 세이브의 게임 버전에서 쓰기 동작을 검증하지 않았습니다.");
+            if (changes.Any(change => change.FamilyRelation != null || change.RelationEdit != SimRelationEdit.None ||
+                change.TrayPath != null || change.TrayMember != null || change.MemberRemoval != null || change.PlayStart != null))
+                BootstrapPreliveFamilyTree(before);
             var touched = new HashSet<Tuple<string, ulong, ulong>>();
             var moves = new List<MoveRecord>();
             var registrations = new List<TrayImport>();
@@ -267,6 +286,7 @@ namespace SimsTrayPlanner
                         foreach (var member in edit.TrayMemberEdits)
                             memberEdits.Add(RemapTrayMemberEdit(member, imported));
                     registrations.Add(imported);
+                    if (links != null) links.AddHousehold(Path.GetFullPath(edit.TrayPath), edit.TrayExpectedSha256, imported.HouseholdId, imported.SimIdMap);
                     continue;
                 }
                 EditorSaveMessage family = Find(before.Families, edit.HouseholdId, "가구");
@@ -336,6 +356,15 @@ namespace SimsTrayPlanner
                 }
             byte[] result = before.Root.Serialize();
             Verify(result, changes, memberEdits, moves, registrations, evictions, familyEdits, socialEdits, addedMemberVerification, splits, states, start);
+            if (links != null && (links.Households.Count != 0 || requestedAdditions.Length != 0))
+            {
+                links.AccountId = before.Account.Number(1, 1, true);
+                foreach (var addition in requestedAdditions)
+                {
+                    ulong simId = addedMembers[addition.WorkId];
+                    links.AddMember(addition, before.Sims[simId].Number(4, 1, true), simId);
+                }
+            }
             return result;
         }
 

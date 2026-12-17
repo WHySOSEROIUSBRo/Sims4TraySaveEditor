@@ -24,6 +24,7 @@ namespace SimsTrayPlanner
     {
         public float? ElapsedDays, MaxElapsedDays;
         public bool AgeWillRandomize;
+        internal SimLifeStageCatalog.TeenCareerCompatibility TeenCareerCompatibility;
         public ulong? MoodId;
         public uint? MoodIntensity;
         public readonly Dictionary<ulong, float> Motives = new Dictionary<ulong, float>();
@@ -154,6 +155,7 @@ namespace SimsTrayPlanner
             float elapsed = record.SelectFields(13).IsEmpty ? 0 : record.Float(13);
             if (IsFiniteStateValue(elapsed) && elapsed >= 0) state.ElapsedDays = elapsed;
             state.AgeWillRandomize = record.Number(71, 0) != 0;
+            state.TeenCareerCompatibility = SimLifeStageCatalog.ReadTeenCareerCompatibility(record);
             if (CanEditRelationshipOf(record) && state.ElapsedDays.HasValue)
                 state.MaxElapsedDays = SimStateCatalog.MaxAgeDays(record.Number(8, 0), state.AgeWillRandomize ? null : state.ElapsedDays);
             ulong mood = record.Number(41, 1), intensity = record.Number(42, 0);
@@ -222,7 +224,7 @@ namespace SimsTrayPlanner
                 Reserve(touched, "심 상태", id);
                 var expected = new AppliedSimState { Id = id };
                 applied.Add(expected);
-                ApplyLifeStage(sim, request.AgeStage, expected);
+                ApplyLifeStage(records, sim, request.AgeStage, expected);
                 ApplyTraits(records, sim, request.Traits, expected);
                 if (request.ElapsedDays.HasValue)
                 {

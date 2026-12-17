@@ -7,9 +7,9 @@ using System.Windows.Forms;
 
 namespace SimsTrayPlanner
 {
-    internal sealed class RelationshipTreePanel : UserControl
+    internal sealed partial class RelationshipTreePanel : UserControl
     {
-        private enum Position { Parent, Child, SharedParents, Spouse, Special }
+        private enum Position { Parent, Child, Sibling, Spouse, Special }
 
         private sealed class Slot
         {
@@ -18,7 +18,8 @@ namespace SimsTrayPlanner
             internal string Caption, Key;
             internal Rectangle Bounds;
             internal SimRelationEdit SpecialOperation;
-            internal bool Maternal, ViaSpouse, Reverse;
+            internal bool Maternal, ViaSpouse, Reverse, AdoptionOnly;
+            internal int SiblingSide;
         }
 
         private sealed class Node
@@ -38,6 +39,7 @@ namespace SimsTrayPlanner
         {
             internal FamilyRelationshipChange Link;
             internal string[] Route;
+            internal int MarriageSegment;
         }
 
         private static readonly StringComparer Keys = StringComparer.OrdinalIgnoreCase;
@@ -178,14 +180,10 @@ namespace SimsTrayPlanner
         private void Arm(Slot slot)
         {
             if (!canWrite || slot.Owner == null || !slot.Owner.CanEditFamily) return;
-            if (slot.Kind == Position.SharedParents && ParentReferences(slot.Owner).Length != 2) {
-                ShowProblem(L("이 가지의 부모 두 명을 먼저 연결하세요.", "Link both parents on this branch first."));
-                return;
-            }
             armed = slot;
             UpdateHint();
             if (candidate != null) LinkCandidate();
-            if (armed != null) RaiseAdd(focus);
+            if (armed != null && (candidate == null || menu == null || !menu.Visible)) RaiseAdd(focus);
         }
 
         private void LinkCandidate()
@@ -196,24 +194,11 @@ namespace SimsTrayPlanner
                 ShowProblem(L("이 자리에 연결할 수 있는 다른 심을 골라 주세요.", "Choose another Sim who can take this place."));
                 return;
             }
+            if (slot.Kind == Position.Sibling) { ChooseSiblingLink(slot, candidate); return; }
+            if (slot.Kind == Position.Child) { ChooseChildLink(slot, candidate); return; }
 
             var links = new List<FamilyRelationshipChange>();
-            if (slot.Kind == Position.SharedParents) {
-                var required = ParentReferences(slot.Owner);
-                if (required.Length != 2) {
-                    ShowProblem(L("이 가지의 부모 두 명을 먼저 연결하세요.", "Link both parents on this branch first."));
-                    return;
-                }
-                var existing = ParentReferences(candidate);
-                if (existing.Any(parent => !required.Any(match => SocialPairs.IsSameSim(match, parent)))) {
-                    ShowProblem(L("선택한 심에게 이미 다른 부모가 연결되어 있습니다. 부모를 확인해 주세요.",
-                        "The selected Sim already has a different parent. Check their parents."));
-                    return;
-                }
-                foreach (var parent in required) links.Add(ParentLink(candidate.Reference, parent));
-            }
-            else if (slot.Kind == Position.Parent) links.Add(ParentLink(slot.Owner.Reference, candidate.Reference));
-            else if (slot.Kind == Position.Child) links.Add(ParentLink(candidate.Reference, slot.Owner.Reference));
+            if (slot.Kind == Position.Parent) links.Add(ParentLink(slot.Owner.Reference, candidate.Reference));
             else if (slot.Kind == Position.Special) {
                 var relative = slot.ViaSpouse ? VerifiedSpouse(candidate.Reference) : candidate;
                 if (relative == null || !relative.CanEditFamily || Same(relative, slot.Owner)) {
@@ -228,7 +213,13 @@ namespace SimsTrayPlanner
             else links.Add(new FamilyRelationshipChange { First = slot.Owner.Reference,
                 Second = candidate.Reference, Operation = SimRelationEdit.AddSpouse });
 
-            foreach (var link in links.Where(item => item.Operation == SimRelationEdit.AddParent)) {
+            ApplySlotLinks(links, slot.ViaSpouse ? candidate.Reference : null);
+        }
+
+        private bool ApplySlotLinks(IEnumerable<FamilyRelationshipChange> changes, SocialSimReference dependency = null)
+        {
+            var links = changes.ToArray();
+            foreach (var link in links.Where(item => RelationshipGenealogy.Parent(item) && RelationshipGenealogy.Adding(item))) {
                 if (ParentReferences(link.First).Any(parent => SocialPairs.IsSameSim(parent, link.Second))) continue;
                 SocialTarget child, linkedParent;
                 if (directory.TryGetValue(SocialPairs.SimKey(link.First), out child) &&
@@ -237,17 +228,16 @@ namespace SimsTrayPlanner
                     (linkedParent.Age < 8 || linkedParent.Age == 128 || (child.Age != 128 && linkedParent.Age <= child.Age))) {
                     ShowProblem(L("부모로 연결할 심은 청소년 이상이고 자녀보다 나이 단계가 높아야 합니다.",
                         "A parent must be a teen or older and above the child’s age group."));
-                    return;
+                    return false;
                 }
             }
-            var dependency = slot.Kind == Position.SharedParents ? slot.Owner.Reference :
-                slot.ViaSpouse ? candidate.Reference : null;
             string problem = genealogy.SetLinks(links, dependency);
-            if (problem != null) { ShowProblem(problem); return; }
+            if (problem != null) { ShowProblem(problem); return false; }
             if (!KeepCandidateAfterLink) candidate = null;
             CancelSelection();
             if (FamilyChanged != null) FamilyChanged();
             BuildTree(false);
+            return true;
         }
 
         private static FamilyRelationshipChange ParentLink(SocialSimReference child, SocialSimReference parent)
@@ -289,6 +279,9 @@ namespace SimsTrayPlanner
         private static string RoleOfRelative(FamilyRelationshipChange link, SocialSimReference viewer)
         {
             if (RelationshipGenealogy.Spouse(link)) return L("배우자", "Spouse");
+            if (RelationshipGenealogy.StepSibling(link)) return L("의붓형제자매", "Step-sibling");
+            if (RelationshipGenealogy.AdoptedSibling(link)) return L("입양 형제자매", "Adoptive sibling");
+            if (RelationshipGenealogy.Sibling(link)) return L("형제자매", "Sibling");
             if (SpecialFamilyLinks.IsSpecial(link.Operation)) return SpecialFamilyLinks.Role(link.Operation, link.Maternal,
                 SocialPairs.IsSameSim(link.First, viewer));
             return SocialPairs.IsSameSim(link.First, viewer) ? L("부모", "Parent") : L("자녀", "Child");
@@ -322,7 +315,19 @@ namespace SimsTrayPlanner
                 L("작은어머니 직접 연결", "Link a paternal aunt by marriage"));
             AddSpecialMenuItem(SimRelationEdit.AddParentSibling, false,
                 L("기존 배우자를 삼촌 가지에 연결", "Link an existing spouse as a paternal uncle"), true);
+            var adoption = new ToolStripMenuItem(L("입양 · 양자", "Adoption"));
+            menu.Items.Add(adoption);
+            AddAdoptionMenuItem(adoption, Position.Child, L("입양 자녀", "Adopted child"));
+            AddAdoptionMenuItem(adoption, Position.Sibling, L("입양 형제자매", "Adoptive sibling"));
             menu.Show(special, new Point(0, special.Height));
+        }
+
+        private void AddAdoptionMenuItem(ToolStripMenuItem menuItem, Position position, string caption)
+        {
+            menuItem.DropDownItems.Add(caption, null, (sender, args) => Arm(new Slot {
+                Kind = position, Owner = focus, Caption = caption, Key = "adoption", AdoptionOnly = true,
+                Bounds = new Rectangle(surface.PointToClient(special.PointToScreen(Point.Empty)), special.Size)
+            }));
         }
 
         private void AddSpecialMenuItem(SimRelationEdit operation, bool maternal, string caption, bool viaSpouse = false,
@@ -394,6 +399,11 @@ namespace SimsTrayPlanner
         private void AddLinkMenuItem(FamilyRelationshipChange link, string description)
         {
             if (!canWrite) return;
+            if (link.IsDerived) {
+                menu.Items.Add(new ToolStripMenuItem(L("부모의 배우자 연결에서 이어진 관계", "Relationship through the parents’ marriage") +
+                    " · " + description) { Enabled = false });
+                return;
+            }
             bool pending = genealogy.IsQueued(link);
             SocialTarget first, second;
             if (!pending && (!directory.TryGetValue(SocialPairs.SimKey(link.First), out first) || !first.CanEditFamily ||
@@ -480,9 +490,9 @@ namespace SimsTrayPlanner
                 visibleLinks = new FamilyRelationshipChange[0];
                 if (focus == null) return;
                 var links = genealogy.Links.ToArray();
-                parents = links.Where(link => link.Operation == SimRelationEdit.AddParent)
+                parents = links.Where(RelationshipGenealogy.Parent)
                     .ToLookup(link => SocialPairs.SimKey(link.First), Keys);
-                var children = links.Where(link => link.Operation == SimRelationEdit.AddParent)
+                var children = links.Where(RelationshipGenealogy.Parent)
                     .ToLookup(link => SocialPairs.SimKey(link.Second), Keys);
                 var cells = new Dictionary<string, Point>(Keys);
                 var roles = new Dictionary<string, string>(Keys);
@@ -494,7 +504,8 @@ namespace SimsTrayPlanner
                 for (int i = 0; i < knownParents.Length; i++) {
                     string parent = knownParents[i];
                     int side = i == 0 ? -1 : 1;
-                    AddCell(parent, side, -1, L("부모", "Parent"), cells, roles, used);
+                    bool adopted = parents[focusKey].Any(link => RelationshipGenealogy.AdoptedParent(link) && Keys.Equals(SocialPairs.SimKey(link.Second), parent));
+                    AddCell(parent, side, -1, adopted ? L("양부모", "Adoptive parent") : L("부모", "Parent"), cells, roles, used);
                     var grandparents = parents[parent].Select(link => SocialPairs.SimKey(link.Second)).Where(directory.ContainsKey).ToArray();
                     for (int j = 0; j < grandparents.Length; j++)
                         AddCell(grandparents[j], side * (j + 1), -2, L("조부모", "Grandparent"), cells, roles, used);
@@ -506,18 +517,21 @@ namespace SimsTrayPlanner
                 }
                 var siblings = directParents.SelectMany(parent => children[SocialPairs.SimKey(parent)]).Select(link => SocialPairs.SimKey(link.First))
                     .Where(key => !Keys.Equals(key, focusKey) && directory.ContainsKey(key)).Distinct(Keys).ToArray();
-                int siblingColumn = 1;
                 foreach (string sibling in siblings) {
                     string[] matches = parents[sibling].Select(link => SocialPairs.SimKey(link.Second)).ToArray();
-                    int shared = directParents.Select(SocialPairs.SimKey).Intersect(matches, Keys).Count();
-                    string role = shared == 2 ? L("형제자매", "Sibling") : matches.Length == 2 && directParents.Length == 2
+                    var sharedParents = new HashSet<string>(directParents.Select(SocialPairs.SimKey).Intersect(matches, Keys), Keys);
+                    bool adopted = parents[focusKey].Concat(parents[sibling]).Any(link => RelationshipGenealogy.AdoptedParent(link) &&
+                        sharedParents.Contains(SocialPairs.SimKey(link.Second)));
+                    string role = adopted ? L("입양 형제자매", "Adoptive sibling") : sharedParents.Count == 2 ? L("형제자매", "Sibling") : matches.Length == 2 && directParents.Length == 2
                         ? L("한쪽 부모 공유", "Half-sibling") : L("부모 1명 연결", "One shared parent");
-                    AddCell(sibling, siblingColumn++, 0, role, cells, roles, used);
+                    int side = SiblingSide(focusKey, sibling, 1);
+                    AddCell(sibling, side, 0, role, cells, roles, used);
                 }
                 int childColumn = 0;
                 foreach (var link in children[focusKey]) {
                     string key = SocialPairs.SimKey(link.First);
-                    if (directory.ContainsKey(key)) AddCell(key, childColumn++, 1, L("자녀", "Child"), cells, roles, used);
+                    if (directory.ContainsKey(key)) AddCell(key, childColumn++, 1,
+                        RelationshipGenealogy.AdoptedParent(link) ? L("입양 자녀", "Adopted child") : L("자녀", "Child"), cells, roles, used);
                 }
                 for (int i = 0; i < knownParents.Length; i++) {
                     string parent = knownParents[i];
@@ -526,6 +540,7 @@ namespace SimsTrayPlanner
                         if (!Keys.Equals(relative, parent))
                             AddCell(relative, i == 0 ? -2 : 2, -1, L("부모의 형제자매", "Parent’s sibling"), cells, roles, used);
                 }
+                AddSiblingDisplay(focusKey, knownParents, links, cells, roles, used);
                 AddSpecialBranches(focusKey, links, cells, roles, used);
 
                 int minX = cells.Values.Min(point => point.X), maxX = cells.Values.Max(point => point.X);
@@ -549,7 +564,7 @@ namespace SimsTrayPlanner
                     tips.SetToolTip(portrait, portrait.AccessibleName);
                     surface.Controls.Add(portrait);
                 }
-                visibleLinks = links.Where(link => !SpecialFamilyLinks.IsSpecial(link.Operation) &&
+                visibleLinks = links.Where(link => (!SpecialFamilyLinks.IsSpecial(link.Operation) || RelationshipGenealogy.AdoptedParent(link)) &&
                     nodes.ContainsKey(SocialPairs.SimKey(link.First)) &&
                     nodes.ContainsKey(SocialPairs.SimKey(link.Second))).ToArray();
                 AddSlots(directParents.Length, knownParents);
@@ -568,7 +583,8 @@ namespace SimsTrayPlanner
         private void AddSpecialBranches(string focusKey, IEnumerable<FamilyRelationshipChange> links,
             Dictionary<string, Point> cells, Dictionary<string, string> roles, HashSet<Point> used)
         {
-            foreach (var link in links.Where(link => SpecialFamilyLinks.IsSpecial(link.Operation)))
+            foreach (var link in links.Where(link => SpecialFamilyLinks.IsSpecial(link.Operation) &&
+                !RelationshipGenealogy.Sibling(link) && !RelationshipGenealogy.AdoptedParent(link)))
             {
                 var relative = RelationshipGenealogy.Other(link, focus.Reference);
                 if (relative == null) continue;
@@ -658,35 +674,32 @@ namespace SimsTrayPlanner
             if (parentsCount < 2)
                 AddPlus(middle, Position.Parent, CenterX(middle), middle.Portrait.Top - P(24), L("부모", "Parent"));
             AddPlus(middle, Position.Child, CenterX(middle), middle.Portrait.Bottom + P(59), L("자녀", "Child"));
-            AddPlus(middle, Position.SharedParents, CenterX(middle) + P(70), middle.Portrait.Top - P(20),
-                L("공동 부모의 자녀", "Child of both parents"));
+            AddSiblingPlus(middle, -1);
+            AddSiblingPlus(middle, 1);
             for (int index = 0; index < knownParents.Length; index++) {
                 var branch = nodes[knownParents[index]];
                 if (!branch.Sim.CanEditFamily) continue;
                 int outer = index == 0 ? -1 : 1;
                 if (ParentReferences(branch.Sim).Length < 2)
                     AddPlus(branch, Position.Parent, CenterX(branch), branch.Portrait.Top - P(24), L("이 부모의 부모", "Parent of this parent"));
-                AddPlus(branch, Position.SharedParents, CenterX(branch) + outer * P(72), branch.Portrait.Top + P(11),
-                    L("이 부모의 형제자매", "Sibling of this parent"));
+                AddSiblingPlus(branch, outer);
                 AddPlus(branch, Position.Child, CenterX(branch) + outer * P(17), branch.Portrait.Bottom + P(55),
                     L("이 부모만 공유하는 자녀", "Child of this parent"));
             }
         }
 
-        private void AddPlus(Node node, Position kind, int cx, int cy, string caption)
+        private void AddPlus(Node node, Position kind, int cx, int cy, string caption, int side = 0)
         {
-            var slot = new Slot { Kind = kind, Owner = node.Sim, Caption = caption, Key = Key(node.Sim) + "|" + kind };
+            var slot = new Slot { Kind = kind, Owner = node.Sim, Caption = caption, SiblingSide = side,
+                Key = Key(node.Sim) + "|" + kind + "|" + side };
             int size = P(32);
             slot.Bounds = new Rectangle(cx - size / 2, cy - size / 2, size, size);
-            var button = new RelationshipChip("+") { Bounds = slot.Bounds, Tag = slot, Name = "slot-" + kind,
+            var button = new RelationshipChip("+") { Bounds = slot.Bounds, Tag = slot,
+                Name = "slot-" + kind + (kind == Position.Sibling ? side < 0 ? "-left" : "-right" : ""),
                 AccessibleName = node.Sim.Name + " · " + caption };
             button.Click += (sender, args) => Arm(slot);
             button.MouseUp += CancelSlotOnRightClick;
-            var names = kind == Position.SharedParents ? ParentReferences(node.Sim).Select(reference => {
-                SocialTarget parent;
-                return directory.TryGetValue(SocialPairs.SimKey(reference), out parent) ? parent.Name : null;
-            }).Where(name => name != null).ToArray() : new string[0];
-            string description = names.Length == 0 ? button.AccessibleName : button.AccessibleName + " · " + String.Join(" + ", names);
+            string description = button.AccessibleName;
             tips.SetToolTip(button, description);
             button.Enter += (sender, args) => tips.Show(description, button, 0, -P(28), 3000);
             button.Leave += (sender, args) => tips.Hide(button);
@@ -719,7 +732,7 @@ namespace SimsTrayPlanner
         {
             branches.Clear();
             graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            var parentGroups = visibleLinks.Where(link => link.Operation == SimRelationEdit.AddParent)
+            var parentGroups = visibleLinks.Where(RelationshipGenealogy.Parent)
                 .GroupBy(link => SocialPairs.SimKey(link.First), Keys)
                 .GroupBy(group => String.Join("|", group.Select(link => SocialPairs.SimKey(link.Second)).OrderBy(key => key, Keys)), Keys);
             foreach (var family in parentGroups) {
@@ -771,15 +784,16 @@ namespace SimsTrayPlanner
             foreach (var branch in specialBranches)
             {
                 var links = new[] { branch.Link };
-                bool byMarriage = SpecialFamilyLinks.IsParentSiblingSpouse(branch.Link.Operation);
-                int marriageSegment = Keys.Equals(branch.Route[0], SocialPairs.SimKey(branch.Link.First)) ? branch.Route.Length - 1 : 1;
+                int marriageSegment = branch.MarriageSegment;
+                if (marriageSegment == 0 && SpecialFamilyLinks.IsParentSiblingSpouse(branch.Link.Operation))
+                    marriageSegment = Keys.Equals(branch.Route[0], SocialPairs.SimKey(branch.Link.First)) ? branch.Route.Length - 1 : 1;
                 using (var pen = LinePen(genealogy.IsQueued(branch.Link)))
                     for (int index = 1; index < branch.Route.Length; index++)
                     {
                         var first = nodes[branch.Route[index - 1]].Portrait;
                         var second = nodes[branch.Route[index]].Portrait;
                         PaintSpecialSegment(graphics, pen, first, second, links);
-                        if (byMarriage && index == marriageSegment && first.Y == second.Y)
+                        if (index == marriageSegment && first.Y == second.Y)
                             PaintMarriageMark(graphics, pen.Color, (first.X + first.Width / 2 + second.X + second.Width / 2) / 2,
                                 first.Y + first.Height / 2);
                     }

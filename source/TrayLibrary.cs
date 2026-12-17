@@ -419,57 +419,82 @@ namespace SimsTrayPlanner
         private static string[] ResidentKeys(ExistingFamily family)
         {
             if (family == null || !family.RosterVerified || family.Roster.Count == 0) return null;
-            var keys = family.Roster.Select(sim => AppearanceKey(sim.SkinToneId, sim.FaceHash, sim.GeneticsHash, sim.OutfitHash))
+            var keys = family.Roster.Select(ResidentAppearance)
                 .OrderBy(key => key, StringComparer.Ordinal).ToArray();
             return keys.Any(key => key == null) ? null : keys;
         }
 
         internal static bool SameAppearance(ExistingFamily resident, TrayFamily tray)
         {
+            return MatchesAppearanceKeys(ResidentKeys(resident), tray);
+        }
+
+        private static bool MatchesAppearanceKeys(string[] keys, TrayFamily tray)
+        {
             if (tray == null || tray.Status == "Invalid" || tray.Status == "Missing" || tray.AppearanceKeys.Count != tray.Members.Count ||
                 tray.AppearanceKeys.Count == 0 || tray.AppearanceKeys.Any(key => key == null)) return false;
-            var keys = ResidentKeys(resident);
             return keys != null && keys.Length == tray.AppearanceKeys.Count && keys.SequenceEqual(
                 tray.AppearanceKeys.OrderBy(key => key, StringComparer.Ordinal), StringComparer.Ordinal);
         }
 
         internal static string FindResidentThumbnail(ExistingFamily resident, IEnumerable<TrayFamily> trays)
         {
-            return VerifiedThumbnail(trays.Where(tray => !String.IsNullOrWhiteSpace(tray.ThumbnailPath) &&
-                SameAppearance(resident, tray)).Select(tray => tray.ThumbnailPath));
+            var keys = ResidentKeys(resident);
+            if (keys == null) return null;
+            var matches = trays.Where(tray => MatchesAppearanceKeys(keys, tray) && File.Exists(tray.ThumbnailPath)).ToArray();
+            if (matches.Length <= 1) return VerifiedThumbnail(matches.Select(tray => tray.ThumbnailPath));
+            var residentAppearance = resident.Roster.ToDictionary(sim => sim.Id, ResidentAppearance);
+            var byIdentity = matches.Where(tray => tray.Sims.Count == tray.AppearanceKeys.Count && resident.Roster.All(sim =>
+                tray.Sims.Where((member, index) => member.Id == sim.Id && tray.AppearanceKeys[index] == residentAppearance[sim.Id]).Count() == 1)).ToArray();
+            return VerifiedThumbnail((byIdentity.Length == 0 ? matches : byIdentity).Select(tray => tray.ThumbnailPath));
         }
 
         internal static Dictionary<ulong, string> FindResidentSimThumbnails(ExistingFamily resident, IEnumerable<TrayFamily> trays,
-            bool matchIndividual = false)
+            bool matchIndividual = true)
         {
             var result = new Dictionary<ulong, string>();
-            var households = trays.Where(tray => tray.SimThumbnailPaths.Count != 0 && tray.Sims.Count == tray.AppearanceKeys.Count &&
-                (matchIndividual || SameAppearance(resident, tray))).ToList();
-            if (households.Count == 0) return result;
+            if (resident == null || !resident.RosterVerified) return result;
+            var keys = ResidentKeys(resident);
+            var households = trays.Where(tray => tray.Status != "Invalid" && tray.Status != "Missing" &&
+                tray.Sims.Count == tray.AppearanceKeys.Count).Select(tray => new { Tray = tray, Match = MatchesAppearanceKeys(keys, tray) })
+                .Where(household => matchIndividual || household.Match).ToArray();
             foreach (var sim in resident.Roster)
             {
-                string appearance = AppearanceKey(sim.SkinToneId, sim.FaceHash, sim.GeneticsHash, sim.OutfitHash);
+                string appearance = ResidentAppearance(sim);
                 if (appearance == null) continue;
-                var matches = new List<string>();
-                var exactIdMatches = new List<string>();
-                foreach (var tray in households)
+                var photos = new List<string>();
+                int best = -1;
+                foreach (var household in households) {
+                    var tray = household.Tray;
                     for (int index = 0; index < tray.Sims.Count; index++)
                     {
+                        if (tray.AppearanceKeys[index] != appearance) continue;
                         ulong sourceId = tray.Sims[index].Id;
                         string path;
-                        if (tray.AppearanceKeys[index] != appearance || !tray.SimThumbnailPaths.TryGetValue(sourceId, out path)) continue;
-                        matches.Add(path);
-                        if (sourceId == sim.Id) exactIdMatches.Add(path);
+                        bool individual = tray.SimThumbnailPaths.TryGetValue(sourceId, out path) && File.Exists(path);
+                        if (!individual && tray.Sims.Count == 1) path = tray.ThumbnailPath;
+                        if (!File.Exists(path)) continue;
+                        // An unchanged Sim ID is strongest, followed by a matched roster and an individual image.
+                        int score = (sourceId != 0 && sourceId == sim.Id ? 4 : 0) + (household.Match ? 2 : 0) + (individual ? 1 : 0);
+                        if (score < best) continue;
+                        if (score > best) { best = score; photos.Clear(); }
+                        photos.Add(path);
                     }
-                string thumbnail = VerifiedThumbnail(exactIdMatches.Count != 0 ? exactIdMatches : matches);
+                }
+                string thumbnail = VerifiedThumbnail(photos);
                 if (thumbnail != null) result[sim.Id] = thumbnail;
             }
             return result;
         }
 
+        private static string ResidentAppearance(SavedSim sim)
+        {
+            return AppearanceKey(sim.SkinToneId, sim.FaceHash, sim.GeneticsHash, sim.OutfitHash);
+        }
+
         private static string VerifiedThumbnail(IEnumerable<string> paths)
         {
-            var matches = paths.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+            var matches = paths.Distinct(StringComparer.OrdinalIgnoreCase).Where(File.Exists).ToArray();
             if (matches.Length <= 1) return matches.FirstOrDefault();
             try
             {

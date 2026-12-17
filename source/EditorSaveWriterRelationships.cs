@@ -10,7 +10,7 @@ namespace SimsTrayPlanner
         public SocialSimReference First, Second;
         public Guid GroupId;
         public SocialSimReference GroupCenter;
-        public bool Maternal;
+        public bool Maternal, IsDerived;
         // A parent edit is always stored as child -> parent.
         public SimRelationEdit Operation;
     }
@@ -19,13 +19,13 @@ namespace SimsTrayPlanner
     {
         public ulong FirstId, SecondId;
         public SimRelationEdit Operation;
-        public bool Maternal;
+        public bool Maternal, IsDerived;
     }
 
     internal static partial class EditorSaveWriter
     {
         // Field values are from the game's own Goth/Pancakes relationships and official tuning.
-        private const ulong TreeChild = 1, TreeParent = 2, TreeSpouse = 4;
+        private const ulong TreeChild = 1, TreeParent = 2, TreeSpouse = 4, TreeAdopted = 32;
         private const ulong HasMetBit = 15803, MarriedBit = 15822, ParentBit = 8809, ChildBit = 8805, SiblingBit = 8802;
 
         internal static IReadOnlyList<FamilyRelationshipSnapshot> ReadFamilyRelationships(string source, string sha)
@@ -34,7 +34,11 @@ namespace SimsTrayPlanner
             var relationships = new List<FamilyRelationshipSnapshot>();
             SlotCopy.Read(source, sha, bytes => {
                 var root = EditorSaveMessage.Parse(bytes);
+                var activeSims = root.Messages(6).Where(sim => sim.Number(1, 1) != 0)
+                    .GroupBy(sim => sim.Number(1, 1)).Where(group => group.Count() == 1)
+                    .ToDictionary(group => group.Key, group => group.Single());
                 var tree = OptionalChild(OptionalChild(OptionalChild(root.Message(2), 8), 62), 1);
+                tree = ReadPreliveFamilyTree(root, tree, activeSims);
                 if (tree == null) return;
                 var nodes = tree.Messages(1).Where(row => row.Number(9, 0) == 0 && row.Number(1, 0) != 0)
                     .ToLookup(row => row.Number(1, 0));
@@ -55,10 +59,10 @@ namespace SimsTrayPlanner
                             Operation = flag == TreeParent ? SimRelationEdit.AddParent : SimRelationEdit.AddSpouse });
                     }
                 }
-                var activeSims = root.Messages(6).Where(sim => sim.Number(1, 1) != 0)
-                    .GroupBy(sim => sim.Number(1, 1)).Where(group => group.Count() == 1)
-                    .ToDictionary(group => group.Key, group => group.Single());
                 relationships.AddRange(ReadSpecialFamilyRelationships(tree, activeSims));
+                relationships.AddRange(ReadSiblingBranches(tree, activeSims));
+                relationships.AddRange(ReadStepSiblings(tree, activeSims));
+                relationships.AddRange(ReadAdoption(tree, activeSims));
             });
             return relationships;
         }
@@ -68,6 +72,8 @@ namespace SimsTrayPlanner
             ValidateSocialEndpoint(relationship.First);
             ValidateSocialEndpoint(relationship.Second);
             if (!Enum.IsDefined(typeof(SimRelationEdit), relationship.Operation) || relationship.Operation == SimRelationEdit.None ||
+                ((SpecialFamilyLinks.IsSibling(relationship.Operation) || SpecialFamilyLinks.IsStepSibling(relationship.Operation)) &&
+                    (relationship.Maternal || relationship.GroupCenter != null)) ||
                 SocialPairs.IsSameSim(relationship.First, relationship.Second))
                 throw new InvalidDataException("가족 관계를 변경할 두 심과 연결 유형을 확인해 주세요.");
         }
@@ -97,7 +103,7 @@ namespace SimsTrayPlanner
                     foreach (var import in imports.Values.Where(import => import.SimIdMap.ContainsValue(grandparentId)))
                         MarkFamilyImport(changedImports, import, grandparentId);
                 applied.Add(new FamilyRelationshipSnapshot { FirstId = firstId, SecondId = secondId, Operation = change.Operation,
-                    Maternal = change.Maternal });
+                    Maternal = change.Maternal, IsDerived = change.IsDerived });
             }
             foreach (var entry in changedImports)
                 entry.Key.CaptureAppliedEdits(records.Root, records.Sims, entry.Value);
@@ -141,10 +147,11 @@ namespace SimsTrayPlanner
             if (spouse) Reserve(touched, "배우자 관계", Math.Min(simId, relativeId), Math.Max(simId, relativeId));
             else Reserve(touched, "부모 관계", simId, relativeId);
             var tree = EnsureChild(EnsureChild(EnsureChild(records.Root.Message(2, true), 8), 62), 1);
-            var firstNode = FindTreeNode(tree, simId);
-            var secondNode = FindTreeNode(tree, relativeId);
+            var firstNode = add && !spouse ? EnsureSiblingEndpoint(records, tree, sim) : FindTreeNode(tree, simId);
+            var secondNode = add && !spouse ? EnsureSiblingEndpoint(records, tree, relative) : FindTreeNode(tree, relativeId);
             if (firstNode == null || secondNode == null || firstNode.Number(9, 0) != 0 || secondNode.Number(9, 0) != 0)
                 throw new InvalidDataException("두 심의 활성 가계도 노드를 확인할 수 없습니다.");
+            if (add && !spouse && IsPreliveFamilySource(records.Root)) CheckSiblingParentRecords(sim, firstNode, IndexTree(tree));
             var first = TreeEdge(firstNode, relativeId);
             var second = TreeEdge(secondNode, simId);
             var pair = FindServicePair(records, simId, relativeId);
@@ -272,6 +279,7 @@ namespace SimsTrayPlanner
                     OptionalChild(other, 72) != null && other.Message(72).FixedIds(1).Count != 0 ||
                     HasAnonymousMarriage(records, tree, simId) || HasAnonymousMarriage(records, tree, otherId) ||
                     AreRelatedByBlood(tree, simId, otherId) || HasRelationBit(pair, 3, MarriedBit) ||
+                    HasRelationBit(pair, 3, SiblingBit) || HasRelationBit(pair, 3, HalfSiblingBit) || HasRelationBit(pair, 3, StepSiblingBit) ||
                     HasAffinalBit(pair, simId) || HasAffinalBit(pair, otherId))
                     throw new InvalidDataException("성인인 두 심에게 기존 배우자·연인·약혼자나 혈연 연결이 없어야 합니다.");
                 pair = pair ?? EnsureServicePair(records, simId, otherId);
@@ -311,7 +319,7 @@ namespace SimsTrayPlanner
                 genealogy = EnsureChild(EnsureChild(child, 30), 14);
                 var row = EditorSaveMessage.Parse(new byte[0]);
                 ulong type = parent.Number(7, 0) == 8192 ? 0UL : 1UL;
-                if (genealogy.Messages(1).Any(existing => existing.Number(1, 0) == type)) type = 7;
+                if (genealogy.Messages(1).Any(existing => existing.Number(1, 0) == type)) type = 1 - type;
                 row.SetNumber(1, 0, type);
                 row.SetNumber(2, 0, parentId);
                 genealogy.AppendMessage(1, row);
@@ -333,14 +341,26 @@ namespace SimsTrayPlanner
 
         private static void UpdateSiblingBits(SaveRecords records, EditorSaveMessage tree, ulong childId, ulong parentId, bool add)
         {
-            var additionalParents = new HashSet<ulong>(TreeRelatives(FindTreeNode(tree, childId), TreeParent));
-            additionalParents.Remove(parentId);
-            foreach (ulong sibling in TreeRelatives(FindTreeNode(tree, parentId), TreeChild).Where(id => id != childId))
+            // Called before changing the graph. A second, distinct parent can turn an existing
+            // full sibling into a half-sibling even when they do not share the edited parent.
+            var before = new HashSet<ulong>(TreeRelatives(FindTreeNode(tree, childId), TreeParent));
+            var projected = new HashSet<ulong>(before);
+            if (add) projected.Add(parentId);
+            else projected.Remove(parentId);
+            var affected = before.Concat(projected).Distinct().SelectMany(id => TreeRelatives(FindTreeNode(tree, id), TreeChild))
+                .Where(id => id != childId && records.Sims.ContainsKey(id)).Distinct();
+            foreach (ulong sibling in affected)
             {
-                // A remaining common parent still gives the same sibling relationship.
-                if (additionalParents.Overlaps(TreeRelatives(FindTreeNode(tree, sibling), TreeParent))) continue;
+                ulong[] otherParents = TreeRelatives(FindTreeNode(tree, sibling), TreeParent).ToArray();
+                ulong previous = NativeSiblingBit(before, otherParents), next = NativeSiblingBit(projected, otherParents);
+                if (previous == next) continue;
                 var pair = FindServicePair(records, childId, sibling);
-                if (pair != null) ChangeRelationBit(pair, 3, SiblingBit, add);
+                if (pair == null && previous == 0 && next != 0)
+                {
+                    pair = EnsureServicePair(records, childId, sibling);
+                    ChangeRelationBit(pair, 3, HasMetBit, true);
+                }
+                SetSiblingBits(pair, next);
             }
         }
 

@@ -77,7 +77,7 @@ namespace SimsTrayPlanner
         private string ProjectedPhoto(ProjectedOccupancy projected)
         {
             if (projected.Tray == null)
-                return projected.Household == null ? null : TrayLibrary.FindResidentThumbnail(projected.Household, tray);
+                return projected.Household == null ? null : ResidentHouseholdPortrait(projected.Household);
             var excluded = projected.Reservation.TrayExcludedSimIds;
             if (excluded == null || !projected.Tray.Sims.All(sim => excluded.Contains(sim.Id))) return projected.Tray.ThumbnailPath;
             foreach (var addition in MemberAdditions(null, projected.Tray)) {

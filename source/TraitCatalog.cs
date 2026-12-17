@@ -16,6 +16,8 @@ namespace SimsTrayPlanner
         private const uint SimDataType = 0x545ac67a;
         private const uint TraitGroup = 0x005fdd0c;
         private const uint TraitTuningType = 0xcb5fddc7;
+        private const uint CareerTuningType = 0x73996beb, CareerTrackTuningType = 0x48c75ce3;
+        private const uint CareerGroup = 0x00996b98, CareerTrackGroup = 0x00c75cab;
         private const uint StringTableType = 0x220557da;
         private const int KoreanLocale = 0x0d;
         private const int EnglishLocale = 0;
@@ -47,6 +49,8 @@ namespace SimsTrayPlanner
             public readonly Dictionary<uint, string> English = new Dictionary<uint, string>();
             public readonly HashSet<ulong> Conflicts = new HashSet<ulong>();
             public readonly HashSet<ulong> ModTraitResources = new HashSet<ulong>();
+            public readonly HashSet<ulong> ModCareerResources = new HashSet<ulong>();
+            public readonly HashSet<ulong> ModCareerTrackResources = new HashSet<ulong>();
         }
 
         private sealed class StringResource
@@ -101,6 +105,14 @@ namespace SimsTrayPlanner
             lock (Gate) pending = modCatalog;
             var mods = Ready(pending);
             return mods != null && mods.ModTraitResources.Contains(id);
+        }
+
+        internal static bool HasCareerOverride(ulong career, ulong track)
+        {
+            Task<Catalog> pending;
+            lock (Gate) pending = modCatalog;
+            var mods = Ready(pending);
+            return mods != null && (mods.ModCareerResources.Contains(career) || mods.ModCareerTrackResources.Contains(track));
         }
 
         private static Catalog Ready(Task<Catalog> task)
@@ -200,7 +212,9 @@ namespace SimsTrayPlanner
             {
                 var entries = FamilyDependencyIndex.ReadSelected(file, (type, group) =>
                     (type == StringTableType && (mod || stringPackage)) || (!stringPackage &&
-                    ((type == SimDataType && group == TraitGroup) || (mod && type == TraitTuningType))), token);
+                    ((type == SimDataType && group == TraitGroup) || (mod &&
+                        (type == TraitTuningType || type == CareerTuningType || type == CareerTrackTuningType ||
+                        (type == SimDataType && (group == CareerGroup || group == CareerTrackGroup)))))), token);
                 var fromPackage = new Dictionary<ulong, Trait>();
                 foreach (FamilyPackageEntry entry in entries.OrderBy(item => item.Type == SimDataType ? 0 : 1))
                 {
@@ -210,6 +224,16 @@ namespace SimsTrayPlanner
                         int language = (int)(entry.Instance >> 56);
                         if (language == KoreanLocale || language == EnglishLocale)
                             strings.Add(new StringResource { File = file, Entry = entry });
+                        continue;
+                    }
+                    if (mod && (entry.Type == CareerTuningType || (entry.Type == SimDataType && entry.Group == CareerGroup)))
+                    {
+                        catalog.ModCareerResources.Add(entry.Instance);
+                        continue;
+                    }
+                    if (mod && (entry.Type == CareerTrackTuningType || (entry.Type == SimDataType && entry.Group == CareerTrackGroup)))
+                    {
+                        catalog.ModCareerTrackResources.Add(entry.Instance);
                         continue;
                     }
                     if (!mod && catalog.Traits.ContainsKey(entry.Instance)) continue;

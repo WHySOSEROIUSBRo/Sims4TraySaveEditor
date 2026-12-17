@@ -133,7 +133,8 @@ namespace SimsTrayPlanner
                 if (await RestoreOnStartup()) return;
                 var saves = Program.ManualSaves(root);
                 if (saves.Count > 0) await ReadSave(saves[0]);
-                else SetNotice(L("기준 세이브를 열면 해당 월드의 부지를 표시합니다.", "Open a source save to see its worlds and lots."));
+                else SetNotice(L("기본 NPC로 새 세이브를 만들거나 기존 세이브를 불러오세요.",
+                    "Create a new save with the default households or open an existing save."));
             }
             catch (Exception error) { SetNotice(L("심즈 4 사용자 폴더를 읽지 못했습니다. ", "Could not open The Sims 4 user folder. ") + error.Message); }
             finally { startupFinished = true; SetBusy(false, null); map.Invalidate(); }
@@ -542,7 +543,7 @@ namespace SimsTrayPlanner
             loadSave.Enabled = libraryMenu.Enabled = moreMenu.Enabled = !busy;
             bool canSave = !busy && CompatibleSave && snapshot.SlotId != 0 && Program.ManualSlot(snapshot.Path) == snapshot.SlotId;
             bool haveChanges = Queue().Count > 0 || EditQueue().Count > 0;
-            newSave.Enabled = canSave && !haveChanges;
+            newSave.Enabled = !busy;
             saveChanges.Enabled = canSave && haveChanges;
             lotList.Enabled = !busy && CurrentLots().Count > 0;
             quick.Enabled = !busy && CompatibleSave && CurrentLots().Any(lot => CanReceiveFamily(lot) && !Reserved(lot.ZoneId))
@@ -926,53 +927,34 @@ namespace SimsTrayPlanner
                     MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
-            string liveRoot = Path.Combine(profile, "saves");
-            uint freeSlot = 0x20;
-            while (Program.SlotOccupied(liveRoot, freeSlot)) freeSlot++;
-            using (var dialog = new SaveFileDialog {
-                Title = L("새 세이브 슬롯 만들기", "Create a new save slot"),
-                Filter = L("심즈 4 세이브 (*.save)|*.save", "The Sims 4 saves (*.save)|*.save"), FileName = "Slot_" + freeSlot.ToString("x8") + ".save",
-                DefaultExt = "save", OverwritePrompt = false, AddExtension = true,
-                InitialDirectory = Directory.Exists(liveRoot) ? liveRoot : Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments)
-            })
+            string target = ChooseNewSlot(L("편집한 세이브를 새 슬롯에 저장", "Save edits to a new slot"), (uint)sourceSnapshot.SlotId);
+            if (target == null) return;
+            SetBusy(true, L("원본을 확인하고 새 슬롯을 작성하는 중입니다.", "Checking the source and writing a new slot."));
+            try
             {
-                if (dialog.ShowDialog(this) != DialogResult.OK) return;
-                uint nextSlot = Program.ManualSlot(dialog.FileName);
-                if (nextSlot == 0 || nextSlot == UInt32.MaxValue || nextSlot == sourceSnapshot.SlotId ||
-                    Program.SlotOccupied(liveRoot, nextSlot) || Program.SlotOccupied(Path.GetDirectoryName(dialog.FileName), nextSlot))
-                {
-                    SetNotice(L("복구본을 포함해 사용 중인 번호입니다. 비어 있는 Slot_XXXXXXXX.save 이름을 고르세요.",
-                        "That slot or its backup already exists. Choose an unused Slot_XXXXXXXX.save filename."));
-                    return;
+                if (changes.Any(change => change.SimState != null &&
+                    (change.SimState.AgeStage.HasValue || change.SimState.OccultType.HasValue ||
+                     (change.SimState.Traits != null && change.SimState.Traits.Length > 0))))
+                    await EditorLabels.PrepareTraits(profile);
+                string profileRoot = profile;
+                await Task.Run(() => WriteSlotAndRecordPortraits(sourceSnapshot, target, profileRoot, freshTray, changes));
+                var deferred = DormantMemberEdits(EditQueue(), Queue(), false)
+                    .Concat(EditQueue().Where(edit => edit.IsUnplacedTrayFunds)).ToArray();
+                await ClearSavedRecovery(sourceSnapshot);
+                ClearDraftHistory(sourceSnapshot);
+                Queue().Clear();
+                EditQueue().Clear();
+                await LoadSaveAndMap(target, CurrentWorld);
+                if (deferred.Length > 0 && snapshot != null && SameFile(snapshot.Path, target)) {
+                    EditQueue().AddRange(deferred);
+                    MarkDraftChanged();
+                    RefreshWorld();
                 }
-                string target = Path.GetFullPath(dialog.FileName);
-                SetBusy(true, L("원본을 확인하고 새 슬롯을 작성하는 중입니다.", "Checking the source and writing a new slot."));
-                try
-                {
-                    if (changes.Any(change => change.SimState != null &&
-                        (change.SimState.AgeStage.HasValue || change.SimState.OccultType.HasValue ||
-                         (change.SimState.Traits != null && change.SimState.Traits.Length > 0))))
-                        await EditorLabels.PrepareTraits(profile);
-                    await Task.Run(() => EditorSaveWriter.Write(sourceSnapshot.Path, target, nextSlot,
-                        sourceSnapshot.Fingerprint, changes));
-                    var deferred = DormantMemberEdits(EditQueue(), Queue(), false)
-                        .Concat(EditQueue().Where(edit => edit.IsUnplacedTrayFunds)).ToArray();
-                    await ClearSavedRecovery(sourceSnapshot);
-                    ClearDraftHistory(sourceSnapshot);
-                    Queue().Clear();
-                    EditQueue().Clear();
-                    await LoadSaveAndMap(target, CurrentWorld);
-                    if (deferred.Length > 0 && snapshot != null && SameFile(snapshot.Path, target)) {
-                        EditQueue().AddRange(deferred);
-                        MarkDraftChanged();
-                        RefreshWorld();
-                    }
-                    SetNotice(changes.Count == 0 ? L("기준 세이브를 새 슬롯으로 복제했습니다.", "Copied the source save into a new slot.") :
-                        LF("새 슬롯 저장 완료 · 변경 {0}건", "New slot saved · {0} changes", changes.Count));
-                }
-                catch (Exception error) { SetNotice(L("새 슬롯을 처리하지 못했습니다. ", "Could not save the new slot. ") + error.Message); }
-                finally { SetBusy(false, null); }
+                SetNotice(changes.Count == 0 ? L("기준 세이브를 새 슬롯으로 복제했습니다.", "Copied the source save into a new slot.") :
+                    LF("새 슬롯 저장 완료 · 변경 {0}건", "New slot saved · {0} changes", changes.Count));
             }
+            catch (Exception error) { SetNotice(L("새 슬롯을 처리하지 못했습니다. ", "Could not save the new slot. ") + error.Message); }
+            finally { SetBusy(false, null); }
         }
 
         private List<EditorSaveChange> ChangesForSave(IEnumerable<TrayFamily> freshTray)

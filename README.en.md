@@ -1,8 +1,8 @@
 # The Sims 4 Tray Save Editor
 
-[한국어 README](README.md) · [Download Beta 0.9](release/Sims4TraySaveEditor-Beta-0.9.zip?raw=true)
+[한국어 README](README.md) · [Download Beta 0.91](https://github.com/WHySOSEROIUSBRo/Sims4TraySaveEditor/raw/refs/heads/main/release/Sims4TraySaveEditor-Beta-0.91.zip)
 
-**Version** Beta 0.9 (v26) · **Creator** 당근빠따랄 · **Written** December 17, 2026
+**Version** Beta 0.91 · **Creator** 당근빠따랄 · **Written** December 17, 2026 · **Updated** December 18, 2026
 
 > I made this so you lot can build your starter maps more easily. Made with AI. I’ll update it if I’ve got tokens left.
 >
@@ -14,14 +14,19 @@ A Windows editor for building a Sims 4 starter save with households from your Tr
 
 ## Getting started
 
-1. Extract the [Beta 0.9 ZIP](release/Sims4TraySaveEditor-Beta-0.9.zip?raw=true) and run `exe/Sims4TraySaveEditor-Beta-0.9.exe`.
+1. Extract the [Beta 0.91 ZIP](https://github.com/WHySOSEROIUSBRo/Sims4TraySaveEditor/raw/refs/heads/main/release/Sims4TraySaveEditor-Beta-0.91.zip) and run `exe/Sims4TraySaveEditor-Beta-0.91.exe`.
 2. Open a base save. The editor reads `saves` and `Tray` under `Electronic Arts/The Sims 4` in your Windows Documents folder.
 3. Pick a lot and a household on the map, then queue your move-in and other edits. Check the placement queue before saving.
 4. Save to an unused slot. The editor creates a `Slot_XXXXXXXX.save` that you can open under **Load Game** in The Sims 4.
 
-The public build starts without any pre-registered Tray households. It reads your local Tray, and you can fill **My Library** with the households you add in the editor.
+## What's new in Beta 0.91
 
-## Features in Beta 0.9
+- **Tray import** handles the Bailey–Moon household's localized names. Eligible cats and dogs can move in with their families.
+- **Changing a Sim to a teen** updates the life stage and days elapsed, and enrolls the Sim in high school if eligible. The editor retains compatible jobs and preserves career history when it can safely end an adult career. It explains why a change is blocked if the Sim is pregnant, has an active career session, or has another incompatible state.
+- **DNA family tree** uses the `+` on either side of the focus Sim to add siblings. You can add a sibling with unknown parents, choose one or two shared parents, set up a step-sibling, or add an adoptive child or sibling.
+- **Household photos** stay available after you save and reopen a slot. The editor stores verified portraits and their Tray links in its local data folder. Once a portrait is cached, you can still view it on that PC if you move the original Tray files. For slots written by older versions, the editor shows a photo when it can match the Sim to an existing Tray entry.
+
+## Features
 
 | Screen | What you can do |
 | --- | --- |
@@ -41,7 +46,9 @@ The public build starts without any pre-registered Tray households. It reads you
 
 ## Supported scope
 
-- Save writing supports **The Sims 4 save build `1.129.39.1030`**. **New Save** uses an existing save as its base. The editor keeps the original and writes your edits to a new slot.
+- Save writing supports **The Sims 4 save build `1.129.39.1030`**. Open an existing save and write your edits to a separate slot.
+- **New Save** needs a compatible default-world template to start with the game's default households. The public ZIP omits that template. Once you extract the ZIP, you can open one of your own saves to get started.
+- The changes were checked by writing and rereading save copies. Gameplay testing of the new features in The Sims 4 client is still pending.
 - Move-ins target verified, ordinary residential lots. Tray import checks the roster and appearance data. Some special states, species, occult forms, and references must pass additional checks. The editor preserves original fields outside the scope of an edit, including unedited mod traits.
 - The CC/DLC audit compares references with files you have installed. CC still needs to be installed for the game to display it. The lot-building edit button is in development.
 
@@ -61,6 +68,8 @@ flowchart TD
     Save --> Write["EditorSaveWriter / SlotCopy"]
     Draft --> Write
     Write --> NewSave["Verified new Slot_XXXXXXXX.save"]
+    Write --> Portraits["Saved household and Sim IDs linked to Tray portraits"]
+    Portraits --> UI
 ```
 
 | Code | Input and output |
@@ -70,6 +79,7 @@ flowchart TD
 | [PhotoCatalog.cs](source/PhotoCatalog.cs), [MapCanvas.cs](source/MapCanvas.cs), [FamilyDependencyAudit.cs](source/FamilyDependencyAudit.cs) | Map image coordinates to save lot IDs for clickable areas. Read installed files to report on CC and DLC references. |
 | [PlannerForm.cs](source/PlannerForm.cs), [PlannerTrayMemberWorkspace.cs](source/PlannerTrayMemberWorkspace.cs), [RelationshipWorkspace.cs](source/RelationshipWorkspace.cs), [GenealogyWorkspace.cs](source/GenealogyWorkspace.cs), [SimSkillsWorkspace.cs](source/SimSkillsWorkspace.cs) | Turn selected lots, Sims, and edited values into `Placement` and `EditorSaveChange` records. Existing Sims use save IDs, and Sims pending import use a Tray filename plus the Sim ID in that file. |
 | [EditorSaveWriter.cs](source/EditorSaveWriter.cs), [EditorSaveWriterWire.cs](source/EditorSaveWriterWire.cs), [SlotCopy.cs](source/SlotCopy.cs) | Validate the base fingerprint and edit records, allocate new Sim and household IDs where needed, and resolve their references. Preserve protobuf fields outside the edit, verify a temporary output, then move it to the new slot. |
+| [PlannerPortraits.cs](source/PlannerPortraits.cs), [SavedTrayLinks.cs](source/SavedTrayLinks.cs), [ResidentPortraitStore.cs](source/ResidentPortraitStore.cs) | Store the Tray source and verified portraits against the household and Sim IDs assigned when saving. The editor uses those links when you reopen the slot. |
 | [PlannerDraftHistory.cs](source/PlannerDraftHistory.cs), [DraftRecoveryStore.cs](source/DraftRecoveryStore.cs) | Keep the edit history and recovery checkpoints. Require a matching base save when restoring a draft. |
 
 ### Build from source
@@ -77,7 +87,7 @@ flowchart TD
 You’ll need 64-bit Windows, the .NET Framework compiler, and Node.js. Run this in PowerShell from the repository root.
 
 ```powershell
-& .\source\Build-Editor.ps1 -OutputPath .\Sims4TraySaveEditor-Beta-0.9.exe
+& .\source\Build-Editor.ps1 -OutputPath .\Sims4TraySaveEditor-Beta-0.91.exe
 ```
 
 See the [map data](source/MapPhotoMapping.json) for map image sources and the [LINE Seed KR license](source/fonts/LINESeedKR-OFL.txt) for font terms. The creator’s permission to fork, modify, and share applies to the project code.

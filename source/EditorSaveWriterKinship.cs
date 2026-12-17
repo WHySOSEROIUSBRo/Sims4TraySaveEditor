@@ -11,6 +11,7 @@ namespace SimsTrayPlanner
         internal static bool IsSpecial(SimRelationEdit operation)
         {
             return IsGrandparent(operation) || IsParentSiblingSpouse(operation) || IsCousin(operation) ||
+                IsSibling(operation) || IsStepSibling(operation) || IsAdoption(operation) ||
                 operation == SimRelationEdit.AddParentSibling || operation == SimRelationEdit.RemoveParentSibling;
         }
 
@@ -22,7 +23,9 @@ namespace SimsTrayPlanner
         internal static bool IsAdding(SimRelationEdit operation)
         {
             return operation == SimRelationEdit.AddGrandparent || operation == SimRelationEdit.AddParentSibling ||
-                operation == SimRelationEdit.AddParentSiblingSpouse || operation == SimRelationEdit.AddCousin;
+                operation == SimRelationEdit.AddParentSiblingSpouse || operation == SimRelationEdit.AddCousin ||
+                operation == SimRelationEdit.AddSibling || operation == SimRelationEdit.AddStepSibling ||
+                operation == SimRelationEdit.AddAdoptedChild || operation == SimRelationEdit.AddAdoptedSibling;
         }
 
         internal static bool IsParentSiblingSpouse(SimRelationEdit operation)
@@ -35,8 +38,34 @@ namespace SimsTrayPlanner
             return operation == SimRelationEdit.AddCousin || operation == SimRelationEdit.RemoveCousin;
         }
 
+        internal static bool IsSibling(SimRelationEdit operation)
+        {
+            return operation == SimRelationEdit.AddSibling || operation == SimRelationEdit.RemoveSibling;
+        }
+
+        internal static bool IsStepSibling(SimRelationEdit operation)
+        {
+            return operation == SimRelationEdit.AddStepSibling || operation == SimRelationEdit.RemoveStepSibling;
+        }
+
+        internal static bool IsAdoptedChild(SimRelationEdit operation)
+        {
+            return operation == SimRelationEdit.AddAdoptedChild || operation == SimRelationEdit.RemoveAdoptedChild;
+        }
+
+        internal static bool IsAdoptedSibling(SimRelationEdit operation)
+        {
+            return operation == SimRelationEdit.AddAdoptedSibling || operation == SimRelationEdit.RemoveAdoptedSibling;
+        }
+
+        internal static bool IsAdoption(SimRelationEdit operation) { return IsAdoptedChild(operation) || IsAdoptedSibling(operation); }
+
         internal static SimRelationEdit Opposite(SimRelationEdit operation)
         {
+            if (IsAdoptedChild(operation)) return IsAdding(operation) ? SimRelationEdit.RemoveAdoptedChild : SimRelationEdit.AddAdoptedChild;
+            if (IsAdoptedSibling(operation)) return IsAdding(operation) ? SimRelationEdit.RemoveAdoptedSibling : SimRelationEdit.AddAdoptedSibling;
+            if (IsStepSibling(operation)) return IsAdding(operation) ? SimRelationEdit.RemoveStepSibling : SimRelationEdit.AddStepSibling;
+            if (IsSibling(operation)) return IsAdding(operation) ? SimRelationEdit.RemoveSibling : SimRelationEdit.AddSibling;
             if (IsCousin(operation)) return IsAdding(operation) ? SimRelationEdit.RemoveCousin : SimRelationEdit.AddCousin;
             if (IsParentSiblingSpouse(operation)) return IsAdding(operation)
                 ? SimRelationEdit.RemoveParentSiblingSpouse : SimRelationEdit.AddParentSiblingSpouse;
@@ -47,6 +76,10 @@ namespace SimsTrayPlanner
 
         internal static string Role(SimRelationEdit operation, bool maternal, bool fromSubject)
         {
+            if (IsAdoptedChild(operation)) return fromSubject ? L("양부모", "Adoptive parent") : L("입양 자녀", "Adopted child");
+            if (IsAdoptedSibling(operation)) return fromSubject ? L("입양된 형제자매", "Adopted sibling") : L("형제자매", "Sibling");
+            if (IsStepSibling(operation)) return L("의붓형제자매", "Step-sibling");
+            if (IsSibling(operation)) return L("형제자매", "Sibling");
             if (IsCousin(operation)) return L("사촌", "First cousin");
             if (IsParentSiblingSpouse(operation)) return fromSubject
                 ? maternal ? L("외숙모", "Maternal aunt by marriage") : L("작은어머니", "Paternal aunt by marriage")
@@ -80,9 +113,11 @@ namespace SimsTrayPlanner
             if (child == null || parent == null) return false;
             var upward = TreeEdge(child, NodeId(parent));
             var downward = TreeEdge(parent, NodeId(child));
-            return upward != null && downward != null && upward.Number(1, 0) == NodeId(child) &&
-                downward.Number(1, 0) == NodeId(parent) && upward.Number(3, 0) == TreeParent &&
-                downward.Number(3, 0) == TreeChild;
+            if (upward == null || downward == null || upward.Number(1, 0) != NodeId(child) || downward.Number(1, 0) != NodeId(parent))
+                return false;
+            ulong childFlags = upward.Number(3, 0), parentFlags = downward.Number(3, 0);
+            return (childFlags == TreeParent && parentFlags == TreeChild) ||
+                (childFlags == (TreeParent | TreeAdopted) && parentFlags == (TreeChild | TreeAdopted));
         }
 
         private static ulong? KnownParentSlot(EditorSaveMessage sim, ulong parentId)
@@ -156,10 +191,30 @@ namespace SimsTrayPlanner
         {
             var tree = FamilyTree(records);
             ulong subjectId = NativeSimId(subject), relativeId = NativeSimId(relative);
-            var subjectNode = FindTreeNode(tree, subjectId);
-            var relativeNode = FindTreeNode(tree, relativeId);
+            bool initializeEndpoints = (SpecialFamilyLinks.IsSibling(change.Operation) || SpecialFamilyLinks.IsStepSibling(change.Operation) ||
+                SpecialFamilyLinks.IsAdoption(change.Operation)) &&
+                SpecialFamilyLinks.IsAdding(change.Operation);
+            if (tree == null && initializeEndpoints)
+                tree = EnsureChild(EnsureChild(EnsureChild(records.Root.Message(2, true), 8), 62), 1);
+            var subjectNode = initializeEndpoints ? EnsureSiblingEndpoint(records, tree, subject) : FindTreeNode(tree, subjectId);
+            var relativeNode = initializeEndpoints ? EnsureSiblingEndpoint(records, tree, relative) : FindTreeNode(tree, relativeId);
             if (subjectNode == null || relativeNode == null || subjectNode.Number(9, 0) != 0 || relativeNode.Number(9, 0) != 0)
                 throw KinshipProblem("두 심의 활성 족보를 확인할 수 없습니다.", "Both Sims need an active family tree.");
+            if (SpecialFamilyLinks.IsSibling(change.Operation))
+            {
+                ApplySiblingBranch(records, tree, subjectNode, relativeNode, subject, relative, change, originalSave, reserved);
+                return 0;
+            }
+            if (SpecialFamilyLinks.IsStepSibling(change.Operation))
+            {
+                ApplyStepSiblings(records, tree, subjectNode, relativeNode, subject, relative, change, originalSave, reserved);
+                return 0;
+            }
+            if (SpecialFamilyLinks.IsAdoption(change.Operation))
+            {
+                ApplyAdoption(records, tree, subjectNode, relativeNode, subject, relative, change, originalSave, reserved);
+                return 0;
+            }
             if (SpecialFamilyLinks.IsParentSiblingSpouse(change.Operation))
                 return ApplyAffinalBranch(records, tree, subjectNode, relativeNode, subject, relative, change, originalSave, reserved);
             if (SpecialFamilyLinks.IsCousin(change.Operation))
@@ -341,6 +396,21 @@ namespace SimsTrayPlanner
 
         private static void VerifySpecialFamilyRelationship(SaveRecords records, FamilyRelationshipSnapshot expected)
         {
+            if (SpecialFamilyLinks.IsAdoption(expected.Operation))
+            {
+                VerifyAdoption(records, FamilyTree(records), expected);
+                return;
+            }
+            if (SpecialFamilyLinks.IsSibling(expected.Operation))
+            {
+                VerifySiblingBranch(records, expected);
+                return;
+            }
+            if (SpecialFamilyLinks.IsStepSibling(expected.Operation))
+            {
+                VerifyStepSiblings(records, FamilyTree(records), expected);
+                return;
+            }
             if (SpecialFamilyLinks.IsParentSiblingSpouse(expected.Operation))
             {
                 VerifyAffinalBranch(records, expected);
