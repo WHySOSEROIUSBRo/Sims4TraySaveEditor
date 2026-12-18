@@ -395,11 +395,9 @@ namespace SimsTrayPlanner
             ulong world = zone.Number(3, 0, true);
             string lotName = zone.Text(2);
             string existingLotName = lot.Text(3);
-            EditorSaveMessage zoneGameplay = zone.Message(11);
-            if (lot.Number(7, 1) != StandardResidentialVenue || world == 0 || world > UInt32.MaxValue ||
-                String.IsNullOrWhiteSpace(lotName) || (!String.IsNullOrEmpty(existingLotName) && existingLotName != lotName) || lot.Messages(12).Any() ||
-                zone.Number(18, 0) != 0 || zone.Number(19, 1) != 0 || (zoneGameplay != null && !zoneGameplay.IsEmptyOrDefaultCurfew()))
-                throw new InvalidDataException("기록을 검증한 일반 빈 주거 부지만 입주에 사용할 수 있습니다.");
+            if (!IsSupportedResidentialSite(records, zone, lot) || !IsResidentialZoneReady(zone, lot) ||
+                String.IsNullOrWhiteSpace(lotName) || (!String.IsNullOrEmpty(existingLotName) && existingLotName != lotName))
+                throw new InvalidDataException("주소와 세대 구조가 확인된 빈 주거 부지만 입주에 사용할 수 있습니다. 진행 중인 부지와 특수 임대 부지는 지원하지 않습니다.");
             if (zone.Number(6, 1) != 0 || lot.Messages(4).Any() || records.Families.Values.Any(row => row.Number(4, 1) == zoneId))
                 throw new InvalidDataException("부지의 주소·점유·소유 기록이 모두 비어 있어야 합니다.");
             EditorSaveMessage owned = family.Message(12);
@@ -435,7 +433,10 @@ namespace SimsTrayPlanner
                 EditorSaveMessage gameplay = sim.Message(47);
                 if (gameplay != null) gameplay.RemoveMessage(1);
             }
-            return new MoveRecord { Household = familyId, Zone = zoneId, World = world, Members = members };
+            return new MoveRecord {
+                Household = familyId, Zone = zoneId, World = world, Members = members,
+                ZoneState = zone.WithoutFields(6).Serialize(), LotState = lot.WithoutFields(4).Serialize()
+            };
         }
 
         private static void Verify(byte[] bytes, IEnumerable<EditorSaveChange> changes, IEnumerable<EditorSaveChange> memberEdits, IEnumerable<MoveRecord> moves,
@@ -465,9 +466,12 @@ namespace SimsTrayPlanner
             foreach (MoveRecord move in moves)
             {
                 EditorSaveMessage zone = results.Zones[move.Zone];
-                EditorSaveMessage owner = results.GetLot(move.Zone, zone).Lot.Messages(4).Single();
+                EditorSaveMessage lot = results.GetLot(move.Zone, zone).Lot;
+                EditorSaveMessage owner = lot.Messages(4).Single();
                 if (results.Families[move.Household].Number(4, 1) != move.Zone || zone.Number(6, 1) != move.Household ||
                     owner.Number(3, 0) != move.Household ||
+                    !zone.WithoutFields(6).Serialize().SequenceEqual(move.ZoneState) ||
+                    !lot.WithoutFields(4).Serialize().SequenceEqual(move.LotState) ||
                     results.Families.Values.Count(family => family.Number(4, 1) == move.Zone) != 1)
                     throw new InvalidDataException("가구·부지·소유 기록을 다시 읽은 결과가 일치하지 않습니다.");
                 foreach (ulong member in move.Members)
@@ -503,6 +507,7 @@ namespace SimsTrayPlanner
         {
             public ulong Household, Zone, World;
             public List<ulong> Members;
+            public byte[] ZoneState, LotState;
         }
 
         private sealed class LotLink
@@ -515,6 +520,7 @@ namespace SimsTrayPlanner
         {
             public readonly EditorSaveMessage Root, Account;
             public readonly Dictionary<ulong, EditorSaveMessage> Families, Zones, Sims;
+            public readonly HashSet<ulong> NewlyConvertedGhosts = new HashSet<ulong>();
             public readonly List<LotLink> Lots;
             private readonly List<EditorSaveMessage> districts;
 

@@ -96,7 +96,8 @@ namespace SimsTrayPlanner
         private const ulong TeenToElder = 8 | 16 | 32 | 64;
         private const ulong ChildToElder = 4 | TeenToElder;
         private static readonly HashSet<ulong> ChildAndOlder = new HashSet<ulong>
-            { 16699, 16706, 16707, 16709, 16712, 16713, 39397, 105774, 239521, 450214, 452067, 454328 };
+            { 16699, 16706, 16707, 16709, 16712, 16713, 39397, 105774, 137811, 192655,
+              217413, 239521, 255249, 259758, 450214, 452067, 454328 };
         private static readonly HashSet<ulong> ExistingOnly = new HashSet<ulong>
             { 111902, 111903, 111904, 179925, 212561, 213548, 224672 };
         private static readonly Dictionary<ulong, string> RequiredPack = new Dictionary<ulong, string> {

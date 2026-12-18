@@ -273,7 +273,7 @@ namespace SimsTrayPlanner
                     CanRemove = canRemove && sim.Id != 0 &&
                         (resident != null ? roster.Count - removedIds.Count > 1 : finalMemberCount > 1),
                     Name = renamed == null ? sim.Name : ((renamed.FirstName ?? sim.FirstName) + " " + (renamed.LastName ?? sim.LastName)).Trim(),
-                    Species = EditorLabels.OccultSpecies(sim.OccultTypes) ?? SpeciesName(sim.SpeciesCode), Age = AgeName(sim.AgeFlags),
+                    Species = EditorLabels.SimOccultSpecies(sim) ?? SpeciesName(sim.SpeciesCode), Age = AgeName(sim.AgeFlags),
                     Summary = resident == null ? L("출처 · Tray", "Source · Tray") : L("출처 · 기준 세이브", "Source · source save"),
                     Status = L("감정 · 미확인\r\n욕구 · 미확인", "Mood · Unverified\r\nNeeds · Unverified"),
                     Skills = String.Join(Environment.NewLine, sim.Skills.OrderBy(skill => EditorLabels.Skill(skill.TuningId), StringComparer.CurrentCultureIgnoreCase)

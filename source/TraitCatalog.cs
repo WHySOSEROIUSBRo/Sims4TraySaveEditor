@@ -16,8 +16,8 @@ namespace SimsTrayPlanner
         private const uint SimDataType = 0x545ac67a;
         private const uint TraitGroup = 0x005fdd0c;
         private const uint TraitTuningType = 0xcb5fddc7;
-        private const uint CareerTuningType = 0x73996beb, CareerTrackTuningType = 0x48c75ce3;
-        private const uint CareerGroup = 0x00996b98, CareerTrackGroup = 0x00c75cab;
+        private const uint CareerTuningType = 0x73996beb, CareerTrackTuningType = 0x48c75ce3, CareerLevelTuningType = 0x2c70adf8;
+        private const uint CareerGroup = 0x00996b98, CareerTrackGroup = 0x00c75cab, CareerLevelGroup = 0x0070add4;
         private const uint StringTableType = 0x220557da;
         private const int KoreanLocale = 0x0d;
         private const int EnglishLocale = 0;
@@ -51,6 +51,7 @@ namespace SimsTrayPlanner
             public readonly HashSet<ulong> ModTraitResources = new HashSet<ulong>();
             public readonly HashSet<ulong> ModCareerResources = new HashSet<ulong>();
             public readonly HashSet<ulong> ModCareerTrackResources = new HashSet<ulong>();
+            public readonly HashSet<ulong> ModCareerLevelResources = new HashSet<ulong>();
         }
 
         private sealed class StringResource
@@ -99,6 +100,18 @@ namespace SimsTrayPlanner
             return !String.IsNullOrWhiteSpace(name);
         }
 
+        internal static bool TryGetLocalizedName(ulong id, bool english, out string name)
+        {
+            Task<Catalog> pendingMods;
+            lock (Gate) pendingMods = modCatalog;
+            Catalog mods = Ready(pendingMods), stock = Ready(Installed.Value);
+            Trait trait = null;
+            if (mods != null && !mods.Conflicts.Contains(id)) mods.Traits.TryGetValue(id, out trait);
+            if (trait == null && stock != null) stock.Traits.TryGetValue(id, out trait);
+            name = trait == null ? null : Localize(trait, mods, english) ?? Localize(trait, stock, english);
+            return !String.IsNullOrWhiteSpace(name);
+        }
+
         internal static bool HasOverride(ulong id)
         {
             Task<Catalog> pending;
@@ -107,12 +120,13 @@ namespace SimsTrayPlanner
             return mods != null && mods.ModTraitResources.Contains(id);
         }
 
-        internal static bool HasCareerOverride(ulong career, ulong track)
+        internal static bool HasCareerOverride(ulong career, ulong track, ulong level = 0)
         {
             Task<Catalog> pending;
             lock (Gate) pending = modCatalog;
             var mods = Ready(pending);
-            return mods != null && (mods.ModCareerResources.Contains(career) || mods.ModCareerTrackResources.Contains(track));
+            return mods != null && (mods.ModCareerResources.Contains(career) || mods.ModCareerTrackResources.Contains(track) ||
+                (level != 0 && mods.ModCareerLevelResources.Contains(level)));
         }
 
         private static Catalog Ready(Task<Catalog> task)
@@ -214,7 +228,8 @@ namespace SimsTrayPlanner
                     (type == StringTableType && (mod || stringPackage)) || (!stringPackage &&
                     ((type == SimDataType && group == TraitGroup) || (mod &&
                         (type == TraitTuningType || type == CareerTuningType || type == CareerTrackTuningType ||
-                        (type == SimDataType && (group == CareerGroup || group == CareerTrackGroup)))))), token);
+                        type == CareerLevelTuningType ||
+                        (type == SimDataType && (group == CareerGroup || group == CareerTrackGroup || group == CareerLevelGroup)))))), token);
                 var fromPackage = new Dictionary<ulong, Trait>();
                 foreach (FamilyPackageEntry entry in entries.OrderBy(item => item.Type == SimDataType ? 0 : 1))
                 {
@@ -234,6 +249,11 @@ namespace SimsTrayPlanner
                     if (mod && (entry.Type == CareerTrackTuningType || (entry.Type == SimDataType && entry.Group == CareerTrackGroup)))
                     {
                         catalog.ModCareerTrackResources.Add(entry.Instance);
+                        continue;
+                    }
+                    if (mod && (entry.Type == CareerLevelTuningType || (entry.Type == SimDataType && entry.Group == CareerLevelGroup)))
+                    {
+                        catalog.ModCareerLevelResources.Add(entry.Instance);
                         continue;
                     }
                     if (!mod && catalog.Traits.ContainsKey(entry.Instance)) continue;

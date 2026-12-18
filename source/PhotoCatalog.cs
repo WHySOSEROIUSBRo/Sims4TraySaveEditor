@@ -172,11 +172,11 @@ namespace SimsTrayPlanner
                     List<LotEntry> lots;
                     if (!lotsByKey.TryGetValue(group.Key, out lots)) continue;
                     Entry first = group.First();
-                    bool building = !String.IsNullOrWhiteSpace(first.BuildingName);
+                    bool registeredBuilding = !String.IsNullOrWhiteSpace(first.BuildingName);
                     if (group.Any(candidate => candidate.Center != first.Center || candidate.BuildingName != first.BuildingName)) continue;
-                    if (!building && lots.Count != 1) continue;
                     view.Targets.Add(new PhotoMapTarget {
-                        Title = building ? first.BuildingName : lots[0].Name, IsBuilding = building,
+                        Title = registeredBuilding ? first.BuildingName : lots[0].Name,
+                        IsBuilding = registeredBuilding || lots.Count > 1,
                         Center = first.Center, Outline = first.Outline, GlowOutline = first.GlowOutline,
                         SelectionOutline = first.SelectionOutline,
                         Lots = lots.OrderBy(lot => lot.Name, StringComparer.CurrentCultureIgnoreCase).ToList()

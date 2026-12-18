@@ -9,6 +9,7 @@ namespace SimsTrayPlanner
 {
     internal sealed class DraftRecoveryState
     {
+        internal const int MaximumCareerEdits = 32;
         private const int MaximumChanges = 8192;
         private const int MaximumSettings = 64;
         internal const int MaximumSentimentEdits = 64;
@@ -299,10 +300,22 @@ namespace SimsTrayPlanner
             if (traits != null && (traits.Length > MaximumTraitEdits || traits.Any(item => item == null || item.Id == 0) ||
                 traits.Select(item => item.Id).Distinct().Count() != traits.Length))
                 throw new InvalidDataException("자동 저장의 특성 편집 ID가 올바르지 않습니다.");
+            var careers = change.Careers;
+            if (careers != null && (careers.Length > MaximumCareerEdits ||
+                careers.Any(item => item == null || item.CareerId == 0 || item.TrackId == 0 || item.Level < 1) ||
+                careers.Select(item => item.CareerId).Distinct().Count() != careers.Length))
+                throw new InvalidDataException("자동 저장의 직업 편집 ID가 올바르지 않습니다.");
+            if (change.SchoolGrade.HasValue && (change.SchoolGrade.Value < 1 || change.SchoolGrade.Value > 5 || change.SchoolDroppedOut == true ||
+                (change.AgeStage.HasValue && !SimSchoolCatalog.IsStudentAge(change.AgeStage.Value))))
+                throw new InvalidDataException("자동 저장의 학교 성적 또는 재학 상태가 올바르지 않습니다.");
             return new SimStateChange { Sim = CopySocialSim(change.Sim), AgeStage = change.AgeStage, OccultType = change.OccultType,
                 ElapsedDays = change.ElapsedDays, MoodPresetId = change.MoodPresetId,
+                SchoolDroppedOut = change.SchoolDroppedOut,
+                SchoolGrade = change.SchoolGrade,
                 Motives = motives == null ? null : motives.Select(item => new SimMotiveChange { Id = item.Id, Value = item.Value }).ToArray(),
-                Traits = traits == null ? null : traits.Select(item => new SimTraitChange { Id = item.Id, Add = item.Add }).ToArray() };
+                Traits = traits == null ? null : traits.Select(item => new SimTraitChange { Id = item.Id, Add = item.Add }).ToArray(),
+                Careers = careers == null ? null : careers.Select(item => new SimCareerChange {
+                    CareerId = item.CareerId, TrackId = item.TrackId, Level = item.Level, Remove = item.Remove }).ToArray() };
         }
 
         private static SocialSentimentEdit[] CopySocialSentiments(SocialSentimentEdit[] sentiments)

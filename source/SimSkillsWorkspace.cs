@@ -20,9 +20,11 @@ namespace SimsTrayPlanner
         private readonly UiSlideLayer slide = new UiSlideLayer();
         private readonly ToolTip tips = new ToolTip();
         private readonly Func<Bitmap> captureMap;
-        private readonly SimSkillsMember[] members;
-        private readonly SocialTarget[] portraits;
-        private readonly Func<bool>[] dirty;
+        private SimSkillsMember[] members;
+        private SocialTarget[] portraits;
+        private Func<bool>[] dirty;
+        private readonly bool careerOnly;
+        private readonly string household;
         private readonly FamilyWorkspaceView.PhotoCache photos;
         private readonly RelationshipMemberTabs tabs;
         private readonly Label householdTitle, firstCaption, lastCaption, skillsTitle, skillEmpty, identity, speciesAge;
@@ -39,21 +41,21 @@ namespace SimsTrayPlanner
         internal event Action Applied;
         internal event Action Cancelled;
         internal IEnumerable<SimSkillsMember> Members { get { return members; } }
+        internal bool CareerOnly { get { return careerOnly; } }
+        internal string SelectedMemberKey { get { return selected == null ? null : selected.Key; } }
 
-        internal SimSkillsWorkspace(string household, IEnumerable<SimSkillsMember> roster, Func<Bitmap> captureMap)
+        internal SimSkillsWorkspace(string household, IEnumerable<SimSkillsMember> roster, Func<Bitmap> captureMap, bool careerOnly = false)
         {
             Dock = DockStyle.Fill;
             Font = MapStyle.Body;
-            AccessibleName = L("심과 기술 편집", "Sim and skills editor");
+            this.careerOnly = careerOnly;
+            this.household = household;
+            AccessibleName = careerOnly ? L("직업과 학교 편집", "Career and school editor") : L("심과 기술 편집", "Sim and skills editor");
             SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
             this.captureMap = captureMap;
             members = roster.ToArray();
-            dirty = members.SelectMany(WatchMember).ToArray();
-            portraits = members.Select((member, index) => new SocialTarget {
-                Reference = new SocialSimReference { SimId = (ulong)index + 1 },
-                Name = member.DisplayName, Household = household, ThumbnailPath = member.ThumbnailPath,
-                PortraitIsIndividual = !String.IsNullOrWhiteSpace(member.ThumbnailPath)
-            }).ToArray();
+            dirty = members.SelectMany(member => WatchMember(member, careerOnly)).ToArray();
+            portraits = BuildPortraits();
             photos = new FamilyWorkspaceView.PhotoCache(this, ignored => { tabs.Invalidate(true); portrait.Invalidate(); });
 
             householdTitle = Caption(household, true);
@@ -73,6 +75,10 @@ namespace SimsTrayPlanner
             tabs = new RelationshipMemberTabs(photos, surface: PanelSurface) { AccessibleName = L("편집할 가구원 선택", "Choose a household member to edit") };
             tabs.MemberSelected += actor => SelectMember(members[Array.IndexOf(portraits, actor)]);
             top.Controls.AddRange(new Control[] { householdTitle, tabs, close, firstCaption, firstNameFrame, lastCaption, lastNameFrame, sameSurname });
+            if (careerOnly) {
+                firstCaption.Visible = firstNameFrame.Visible = lastCaption.Visible = lastNameFrame.Visible = sameSurname.Visible = false;
+                close.AccessibleName = L("직업 편집 닫기", "Close career editor");
+            }
 
             skillsTitle = Caption(L("기술", "Skills"), true);
             skillEmpty = Caption(L("기술 없음", "No skills"));
@@ -80,6 +86,10 @@ namespace SimsTrayPlanner
             addSkill = new RelationshipChip(L("＋ 기술 추가", "＋ Add skill")) { Name = "AddSimSkill" };
             addSkill.Click += (sender, args) => OpenSkillPicker();
             left.Controls.AddRange(new Control[] { skillsTitle, skills, skillEmpty, addSkill });
+            if (careerOnly) {
+                skillsTitle.Visible = skills.Visible = skillEmpty.Visible = addSkill.Visible = false;
+                BuildCareerCatalog();
+            }
 
             portrait = new PortraitTile(PaintPortrait) { AccessibleName = L("선택한 심의 초상", "Selected Sim’s portrait") };
             identity = Caption(String.Empty, true);
@@ -153,7 +163,7 @@ namespace SimsTrayPlanner
             if (traitPicker != null && traitPicker.Visible) { CloseTraitPicker(); return; }
             if (dirty.Any(changed => changed()) && MessageBox.Show(this,
                 L("아직 적용하지 않은 편집을 취소하고 부지로 돌아갈까요?", "Discard unapplied edits and return to the lot?"),
-                L("심 편집 취소", "Cancel Sim edits"), MessageBoxButtons.YesNo,
+                careerOnly ? L("직업 편집 취소", "Cancel career edits") : L("심 편집 취소", "Cancel Sim edits"), MessageBoxButtons.YesNo,
                 MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
             if (Cancelled != null) Cancelled();
         }
@@ -186,9 +196,39 @@ namespace SimsTrayPlanner
             speciesAge.Text = member == null ? String.Empty : String.Join("  ·  ", new[] { member.Species, member.Age }
                 .Where(value => !String.IsNullOrWhiteSpace(value)));
             portrait.Invalidate();
-            FillSkills();
-            FillState();
+            if (careerOnly) {
+                FillCareerRows();
+                FillCareerCatalog();
+            } else {
+                FillSkills();
+                FillState();
+            }
             LayoutPanels();
+            RefreshApply();
+        }
+
+        private SocialTarget[] BuildPortraits()
+        {
+            return members.Select((member, index) => new SocialTarget {
+                Reference = new SocialSimReference { SimId = (ulong)index + 1 },
+                Name = member.DisplayName, Household = household, ThumbnailPath = member.ThumbnailPath,
+                PortraitIsIndividual = !String.IsNullOrWhiteSpace(member.ThumbnailPath)
+            }).ToArray();
+        }
+
+        internal void AcceptAppliedChanges(IEnumerable<SimSkillsMember> refreshedMembers)
+        {
+            string key = SelectedMemberKey;
+            var skillsOffset = skills.AutoScrollPosition;
+            var detailOffset = detailViewport.AutoScrollPosition;
+            string query = careerOnly ? careerSearch.Text : null;
+            members = refreshedMembers.ToArray();
+            portraits = BuildPortraits();
+            dirty = members.SelectMany(member => WatchMember(member, careerOnly)).ToArray();
+            SelectMember(members.FirstOrDefault(member => member.Key == key) ?? members.FirstOrDefault());
+            if (careerOnly) careerSearch.Text = query;
+            else skills.AutoScrollPosition = new Point(-skillsOffset.X, -skillsOffset.Y);
+            detailViewport.AutoScrollPosition = new Point(-detailOffset.X, -detailOffset.Y);
             RefreshApply();
         }
 
@@ -231,8 +271,17 @@ namespace SimsTrayPlanner
             tab.Invalidate();
         }
 
-        private static IEnumerable<Func<bool>> WatchMember(SimSkillsMember member)
+        private static IEnumerable<Func<bool>> WatchMember(SimSkillsMember member, bool careerOnly)
         {
+            if (careerOnly) {
+                var startingCareers = CareerSignature(member);
+                yield return () => !startingCareers.SequenceEqual(CareerSignature(member));
+                bool? startingSchool = member.School == null ? null : member.School.Value;
+                yield return () => member.School != null && member.School.Value != startingSchool;
+                int? startingGrade = member.School == null ? null : member.School.GradeLevel;
+                yield return () => member.School != null && member.School.GradeLevel != startingGrade;
+                yield break;
+            }
             string first = member.FirstName ?? String.Empty, last = member.LastName ?? String.Empty;
             yield return () => (member.FirstName ?? String.Empty) != first || (member.LastName ?? String.Empty) != last;
             foreach (var skill in member.Skills) {
@@ -246,8 +295,8 @@ namespace SimsTrayPlanner
                 decimal? start = field.Value;
                 yield return () => field.Value != start;
             }
-            var startingTraits = new HashSet<ulong>(member.TraitItems.Where(trait => trait.Present).Select(trait => trait.Id));
-            yield return () => !startingTraits.SetEquals(member.TraitItems.Where(trait => trait.Present).Select(trait => trait.Id));
+            var startingTraits = new HashSet<ulong>(member.TraitItems.Where(trait => trait.Present && !trait.ManagedBySchool).Select(trait => trait.Id));
+            yield return () => !startingTraits.SetEquals(member.TraitItems.Where(trait => trait.Present && !trait.ManagedBySchool).Select(trait => trait.Id));
         }
 
         private void RefreshApply() { apply.Enabled = dirty.Any(changed => changed()); }
@@ -308,12 +357,13 @@ namespace SimsTrayPlanner
         private void PositionPanels()
         {
             if (Width < P(280) || Height < P(210)) return;
-            int margin = P(18), gap = P(17), headerHeight = P(126);
+            int margin = P(18), gap = P(17), headerHeight = P(careerOnly ? 78 : 126);
             int contentWidth = Width - margin * 2;
             int headerWidth = Math.Min(contentWidth, P(1180));
             int contentTop = margin + headerHeight + gap;
             int contentHeight = Math.Max(1, Height - contentTop - margin);
-            int leftWidth = Math.Min(P(406), Math.Max(P(268), contentWidth * 31 / 100));
+            int leftWidth = careerOnly ? Math.Min(P(520), Math.Max(P(268), contentWidth * 42 / 100)) :
+                Math.Min(P(406), Math.Max(P(268), contentWidth * 31 / 100));
             int centerWidth = Math.Max(1, contentWidth - leftWidth - gap);
             PlaceDoor(top, (Width - headerWidth) / 2, margin, headerWidth, headerHeight);
             PlaceDoor(left, margin, contentTop, leftWidth, contentHeight);
@@ -343,23 +393,27 @@ namespace SimsTrayPlanner
             householdTitle.SetBounds(pad, P(12), householdWidth, P(42));
             int tabsLeft = householdTitle.Right + gap;
             tabs.SetBounds(tabsLeft, P(10), Math.Max(1, close.Left - tabsLeft - gap), P(60));
-            int lineY = P(79), lineHeight = P(33);
-            int batchWidth = Math.Min(top.Width / 2, TextRenderer.MeasureText(sameSurname.Text, sameSurname.Font).Width + P(26));
-            sameSurname.SetBounds(top.Width - pad - batchWidth, lineY, batchWidth, lineHeight);
-            int firstWidth = TextRenderer.MeasureText(firstCaption.Text, firstCaption.Font).Width + P(3);
-            int lastWidth = TextRenderer.MeasureText(lastCaption.Text, lastCaption.Font).Width + P(3);
-            int nameWidth = Math.Max(1, (sameSurname.Left - pad - firstWidth - lastWidth - gap * 5) / 2);
-            firstCaption.SetBounds(pad, lineY, firstWidth, lineHeight);
-            firstNameFrame.SetBounds(firstCaption.Right + gap / 2, lineY, nameWidth, lineHeight);
-            lastCaption.SetBounds(firstNameFrame.Right + gap * 2, lineY, lastWidth, lineHeight);
-            lastNameFrame.SetBounds(lastCaption.Right + gap / 2, lineY, nameWidth, lineHeight);
+            if (careerOnly) {
+                LayoutCareerCatalog();
+            } else {
+                int lineY = P(79), lineHeight = P(33);
+                int batchWidth = Math.Min(top.Width / 2, TextRenderer.MeasureText(sameSurname.Text, sameSurname.Font).Width + P(26));
+                sameSurname.SetBounds(top.Width - pad - batchWidth, lineY, batchWidth, lineHeight);
+                int firstWidth = TextRenderer.MeasureText(firstCaption.Text, firstCaption.Font).Width + P(3);
+                int lastWidth = TextRenderer.MeasureText(lastCaption.Text, lastCaption.Font).Width + P(3);
+                int nameWidth = Math.Max(1, (sameSurname.Left - pad - firstWidth - lastWidth - gap * 5) / 2);
+                firstCaption.SetBounds(pad, lineY, firstWidth, lineHeight);
+                firstNameFrame.SetBounds(firstCaption.Right + gap / 2, lineY, nameWidth, lineHeight);
+                lastCaption.SetBounds(firstNameFrame.Right + gap * 2, lineY, lastWidth, lineHeight);
+                lastNameFrame.SetBounds(lastCaption.Right + gap / 2, lineY, nameWidth, lineHeight);
 
-            int addSkillWidth = Math.Min(left.Width / 2 + P(15), TextRenderer.MeasureText(addSkill.Text, addSkill.Font).Width + P(27));
-            addSkill.SetBounds(left.Width - pad - addSkillWidth, P(10), addSkillWidth, P(32));
-            skillsTitle.SetBounds(pad, P(6), Math.Max(1, addSkill.Left - pad - gap), P(41));
-            skills.SetBounds(pad, skillsTitle.Bottom + P(3), Math.Max(1, left.Width - 2 * pad), Math.Max(1, left.Height - skillsTitle.Bottom - pad - P(3)));
-            skillEmpty.SetBounds(skills.Left, skills.Top + P(8), skills.Width, P(32));
-            LayoutSkills();
+                int addSkillWidth = Math.Min(left.Width / 2 + P(15), TextRenderer.MeasureText(addSkill.Text, addSkill.Font).Width + P(27));
+                addSkill.SetBounds(left.Width - pad - addSkillWidth, P(10), addSkillWidth, P(32));
+                skillsTitle.SetBounds(pad, P(6), Math.Max(1, addSkill.Left - pad - gap), P(41));
+                skills.SetBounds(pad, skillsTitle.Bottom + P(3), Math.Max(1, left.Width - 2 * pad), Math.Max(1, left.Height - skillsTitle.Bottom - pad - P(3)));
+                skillEmpty.SetBounds(skills.Left, skills.Top + P(8), skills.Width, P(32));
+                LayoutSkills();
+            }
 
             int footerHeight = P(53);
             detailViewport.SetBounds(pad, P(11), Math.Max(1, center.Width - pad * 2), Math.Max(1, center.Height - footerHeight - P(15)));
@@ -368,7 +422,8 @@ namespace SimsTrayPlanner
             apply.SetBounds(center.Width - pad - applyWidth, footer.Top + P(9), applyWidth, P(34));
             int cancelWidth = TextRenderer.MeasureText(cancel.Text, cancel.Font).Width + P(30);
             cancel.SetBounds(apply.Left - cancelWidth - gap, apply.Top, cancelWidth, apply.Height);
-            LayoutState();
+            if (careerOnly) LayoutCareerDetails();
+            else LayoutState();
         }
 
         private static Label Caption(string value, bool headline = false)

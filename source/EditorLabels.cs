@@ -38,6 +38,14 @@ namespace SimsTrayPlanner
             return String.Join(" · ", names);
         }
 
+        internal static string SimOccultSpecies(SavedSim sim)
+        {
+            string ghost = SimOccultCatalog.GhostLabel(sim);
+            string occult = OccultSpecies(sim.OccultTypes | sim.PendingOccultType);
+            if (ghost != null && occult != null) return ghost + " · " + occult;
+            return ghost ?? occult;
+        }
+
         internal static string Skill(ulong id)
         {
             string label;

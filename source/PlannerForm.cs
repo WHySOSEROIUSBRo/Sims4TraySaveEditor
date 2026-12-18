@@ -51,7 +51,7 @@ namespace SimsTrayPlanner
         private readonly Label notice = new MapPill();
         private readonly MapCanvas map = new MapCanvas();
         private Button previous, next, newSave, saveChanges, loadSave, libraryMenu, moreMenu, lotList, quick, queueMenu, export;
-        private Button familyEdit, skillEdit, relationView, genealogyView, lotEdit;
+        private Button familyEdit, skillEdit, careerEdit, relationView, genealogyView, lotEdit;
 
         internal PlannerForm(string profilePath) : this(profilePath,
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
@@ -466,7 +466,8 @@ namespace SimsTrayPlanner
                 var occupant = ProjectOccupancy(lot);
                 return new MapLotPreview {
                     Text = occupant.Problem ?? occupant.Name ?? (occupant.IsEvicting ? L("빈 주거 부지", "Vacant residence") : null),
-                    Photo = occupant.Name == null ? null : ProjectedPhoto(occupant)
+                    Photo = occupant.Name == null ? null : ProjectedPhoto(occupant),
+                    AvailableForMoveIn = CanReceiveFamily(lot) && !Reserved(lot.ZoneId)
                 };
             }));
             if (mapSnapshot != snapshot || !String.Equals(mapWorld, chosen, StringComparison.Ordinal))
@@ -554,9 +555,11 @@ namespace SimsTrayPlanner
             bool haveFamily = LotHouseholdKey() != null;
             bool canEditFamily = haveFamily && (ReservedTrayAt(selectedLot) == null || TraySource(ReservedTrayAt(selectedLot)) != null);
             familyEdit.Visible = skillEdit.Visible = relationView.Visible = haveFamily;
+            careerEdit.Visible = true;
             genealogyView.Visible = true;
             lotEdit.Visible = true;
             familyEdit.Enabled = skillEdit.Enabled = relationView.Enabled = !busy && canEditFamily;
+            careerEdit.Enabled = !busy && canEditFamily;
             genealogyView.Enabled = !busy && canEditFamily;
             UpdateDraftHistoryControls();
         }
@@ -568,7 +571,8 @@ namespace SimsTrayPlanner
 
         private void OpenLotList()
         {
-            using (var dialog = new LotListForm(EditorLocale.World(CurrentWorld), CurrentLots(), MapReservations()))
+            using (var dialog = new LotListForm(EditorLocale.World(CurrentWorld), CurrentLots(),
+                MapReservations().Where(item => Reserved(item.ZoneId)), CanReceiveFamily))
             {
                 if (dialog.ShowDialog(this) == DialogResult.OK && dialog.SelectedLot != null)
                     ChooseLot(dialog.SelectedLot);
@@ -595,7 +599,12 @@ namespace SimsTrayPlanner
             if (busy || activeLotTool != null || (familyWorkspace != null && familyWorkspace.Visible) || snapshot == null || building == null) return;
             var choices = building.Lots.Where(lot => snapshot.Lots.Contains(lot)).ToList();
             if (choices.Count == 0) return;
-            using (var dialog = new LotListForm(building.Title, choices, MapReservations()))
+            if (choices.Count == 1) {
+                ChooseLot(choices[0]);
+                return;
+            }
+            using (var dialog = new LotListForm(building.Title, choices,
+                MapReservations().Where(item => Reserved(item.ZoneId)), CanReceiveFamily, building.IsBuilding))
             {
                 if (dialog.ShowDialog(this) == DialogResult.OK) ChooseLot(dialog.SelectedLot);
             }
@@ -643,6 +652,8 @@ namespace SimsTrayPlanner
             if (projected.Problem != null) state = projected.Problem;
             else if (projected.Name != null) state = String.Empty;
             else if (eviction) state = L("빈 주거 부지", "Vacant residence");
+            else if (lot.Status == "free" && lot.IsPlex && lot.VenueId == 28614UL && !CanReceiveFamily(lot))
+                state = L("이 세대는 입주가 지원되지 않습니다.", "This unit does not support move-in.");
             var displayed = projected.Household;
             string household = projected.Name;
             ulong? original = displayed == null ? (incoming == null ? null : incoming.Funds) : displayed.Funds;
@@ -716,9 +727,9 @@ namespace SimsTrayPlanner
                 }
                 if (!String.IsNullOrEmpty(preflight.Warning)) {
                     string text = family.Name + Environment.NewLine + Environment.NewLine + preflight.Warning + Environment.NewLine + Environment.NewLine +
-                        L("여기서 ‘부모’는 심의 가족관계를 뜻합니다. 확인할 수 없는 부모 연결을 제외하고 입주를 예약할까요?",
-                          "‘Parent’ refers to a Sim’s family relationship. Queue this household without those unresolved links?");
-                    if (MessageBox.Show(this, text, L("Tray에 없는 부모 심", "Parent Sims outside the Tray household"), MessageBoxButtons.YesNo,
+                        L("신원을 확인할 수 없는 관계만 제외하고 입주를 예약할까요?",
+                          "Queue this household without the listed unresolved relationships?");
+                    if (MessageBox.Show(this, text, L("Tray 외부 심과의 관계", "Relationships outside the Tray household"), MessageBoxButtons.YesNo,
                         MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return false;
                 }
                 if (!await ValidateChanges(WithRequiredEvictions(new[] { request }))) return false;
@@ -784,6 +795,7 @@ namespace SimsTrayPlanner
             SetBusy(true, L("변경할 세이브 항목을 검증하는 중입니다.", "Validating the requested save changes."));
             try
             {
+                if (batch.Any(NeedsStateTuning)) await EditorLabels.PrepareTraits(profile);
                 await Task.Run(() => EditorSaveWriter.Validate(captured.Path, captured.Fingerprint, batch));
                 return captured == snapshot;
             }
@@ -817,7 +829,7 @@ namespace SimsTrayPlanner
             try { await Task.Run(() => {
                 foreach (var family in candidates) {
                     var check = TrayImport.Preflight(Path.Combine(trayDirectory, family.FileName), family.Digest);
-                    if (check.CanImport && check.OmittedExternalParents == 0) accepted.Add(family);
+                    if (check.CanImport && check.OmittedExternalParents == 0 && check.OmittedExternalRomanticLinks == 0) accepted.Add(family);
                     else skipped.Add(family.Name + " · " + (check.BlockingReason ?? check.Warning));
                 }
             }); }
@@ -932,9 +944,7 @@ namespace SimsTrayPlanner
             SetBusy(true, L("원본을 확인하고 새 슬롯을 작성하는 중입니다.", "Checking the source and writing a new slot."));
             try
             {
-                if (changes.Any(change => change.SimState != null &&
-                    (change.SimState.AgeStage.HasValue || change.SimState.OccultType.HasValue ||
-                     (change.SimState.Traits != null && change.SimState.Traits.Length > 0))))
+                if (changes.Any(NeedsStateTuning))
                     await EditorLabels.PrepareTraits(profile);
                 string profileRoot = profile;
                 await Task.Run(() => WriteSlotAndRecordPortraits(sourceSnapshot, target, profileRoot, freshTray, changes));

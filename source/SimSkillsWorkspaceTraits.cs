@@ -73,7 +73,7 @@ namespace SimsTrayPlanner
 
         private void SetTraitPresence(SimSkillsTrait item, bool present)
         {
-            if (selected == null || item.Present == present || (!present && !item.CanRemove)) return;
+            if (selected == null || item.ManagedBySchool || item.Present == present || (!present && !item.CanRemove)) return;
             var scroll = detailViewport.AutoScrollPosition;
             item.Present = present;
             FillTraitTags();
@@ -91,7 +91,7 @@ namespace SimsTrayPlanner
             var member = selected;
             if (member == null) return;
             int width = Math.Min(P(445), Math.Max(P(290), detailViewport.Width - P(16)));
-            var root = new TableLayoutPanel { Width = width, Height = P(272), Padding = new Padding(P(10)), BackColor = Color.White,
+            var root = new TableLayoutPanel { Width = width, Height = P(360), Padding = new Padding(P(10)), BackColor = Color.White,
                 ColumnCount = 1, RowCount = 4 };
             root.RowStyles.Add(new RowStyle(SizeType.Absolute, P(28)));
             root.RowStyles.Add(new RowStyle(SizeType.Absolute, P(33)));
@@ -105,13 +105,26 @@ namespace SimsTrayPlanner
             search.MaxLength = 128;
             search.Text = traitSearchText;
             search.Dock = DockStyle.Fill;
+            var filterRow = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1,
+                Margin = Padding.Empty, Padding = Padding.Empty };
+            filterRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            filterRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, P(111)));
+            var categories = new ComboBox { Name = "FilterSimTraitCategory", Dock = DockStyle.Fill,
+                DropDownStyle = ComboBoxStyle.DropDownList, Font = MapStyle.Body };
+            categories.Items.AddRange(new object[] { L("전체", "All"),
+                SimTraitCatalog.CategoryLabel(SimTraitCategory.Personality),
+                SimTraitCatalog.CategoryLabel(SimTraitCategory.Reward),
+                SimTraitCatalog.CategoryLabel(SimTraitCategory.Aspiration) });
+            categories.SelectedIndex = 0;
+            filterRow.Controls.Add(search, 0, 0);
+            filterRow.Controls.Add(categories, 1, 0);
             var results = new ListBox { Name = "SimTraitSearchResults", Dock = DockStyle.Fill, IntegralHeight = false,
                 Font = MapStyle.Body, ItemHeight = P(28), BorderStyle = BorderStyle.None, DrawMode = DrawMode.OwnerDrawFixed,
                 FormattingEnabled = true, AccessibleName = L("특성 검색 결과", "Trait search results") };
             var reason = Caption(String.Empty);
             reason.Dock = DockStyle.Fill;
             root.Controls.Add(title, 0, 0);
-            root.Controls.Add(search, 0, 1);
+            root.Controls.Add(filterRow, 0, 1);
             root.Controls.Add(results, 0, 2);
             root.Controls.Add(reason, 0, 3);
             results.Format += (sender, args) => {
@@ -124,9 +137,19 @@ namespace SimsTrayPlanner
                 bool active = (args.State & DrawItemState.Selected) != 0;
                 using (var fill = new SolidBrush(active ? Color.FromArgb(230, 238, 242) : Color.White))
                     args.Graphics.FillRectangle(fill, args.Bounds);
-                TextRenderer.DrawText(args.Graphics, option.Name, results.Font, Rectangle.Inflate(args.Bounds, -P(6), 0),
+                var category = SimTraitCatalog.CategoryOf(option.Id);
+                string label = category.HasValue ? SimTraitCatalog.CategoryLabel(category.Value) : String.Empty;
+                int accessoryWidth = String.IsNullOrEmpty(label) ? 0 : TextRenderer.MeasureText(label, results.Font).Width + P(10);
+                Rectangle nameBounds = Rectangle.Inflate(args.Bounds, -P(6), 0);
+                nameBounds.Width = Math.Max(1, nameBounds.Width - accessoryWidth);
+                TextRenderer.DrawText(args.Graphics, option.Name, results.Font, nameBounds,
                     option.CanAdd ? MapStyle.Ink : MapStyle.SoftInk, TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter |
                     TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+                if (accessoryWidth > 0)
+                    TextRenderer.DrawText(args.Graphics, label, results.Font,
+                        new Rectangle(args.Bounds.Right - accessoryWidth, args.Bounds.Top, accessoryWidth - P(4), args.Bounds.Height),
+                        MapStyle.SoftInk, TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter | TextFormatFlags.Right |
+                        TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
                 args.DrawFocusRectangle();
             };
 
@@ -141,6 +164,7 @@ namespace SimsTrayPlanner
                 var present = new HashSet<ulong>(member.TraitItems.Where(item => item.Present).Select(item => item.Id));
                 var words = search.Text.Split((char[])null, StringSplitOptions.RemoveEmptyEntries);
                 var filtered = member.TraitChoices.Where(option => !present.Contains(option.Id) &&
+                    (categories.SelectedIndex <= 0 || SimTraitCatalog.CategoryOf(option.Id) == (SimTraitCategory)(categories.SelectedIndex - 1)) &&
                     (!option.SearchOnly || words.Length != 0) && words.All(word =>
                     (option.Name ?? String.Empty).IndexOf(word, StringComparison.CurrentCultureIgnoreCase) >= 0 ||
                     (option.SearchText ?? String.Empty).IndexOf(word, StringComparison.CurrentCultureIgnoreCase) >= 0 ||
@@ -152,6 +176,7 @@ namespace SimsTrayPlanner
                 results.Items.AddRange(filtered);
                 if (filtered.Length > 0) results.SelectedIndex = 0;
                 results.EndUpdate();
+                title.Text = EditorLocale.Format("특성 찾기 · {0}개", "Find a trait · {0}", filtered.Length);
                 refreshDetails();
             };
             Action choose = () => {
@@ -166,6 +191,7 @@ namespace SimsTrayPlanner
                 SetTraitPresence(item, true);
             };
             search.TextChanged += (sender, args) => { traitSearchText = search.Text; filter(); };
+            categories.SelectedIndexChanged += (sender, args) => filter();
             results.SelectedIndexChanged += (sender, args) => refreshDetails();
             results.MouseUp += (sender, args) => {
                 if (args.Button == MouseButtons.Left && results.IndexFromPoint(args.Location) != ListBox.NoMatches) choose();
@@ -232,7 +258,7 @@ namespace SimsTrayPlanner
                     AccessibleName + Environment.NewLine + item.BlockReason;
                 owner.tips.SetToolTip(this, hint);
                 AccessibleDescription = hint;
-                if (item != null && (item.Present ? item.CanRemove : item.OriginalPresent)) {
+                if (item != null && !item.ManagedBySchool && (item.Present ? item.CanRemove : item.OriginalPresent)) {
                     action = new RelationshipChip(item.Present ? "×" : "↶") {
                         Name = item.Present ? "RemoveSimTrait" : "RestoreSimTrait",
                         AccessibleName = item.Name + " · " + (item.Present ? L("삭제", "Remove") : L("삭제 취소", "Undo removal"))

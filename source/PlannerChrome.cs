@@ -91,6 +91,8 @@ namespace SimsTrayPlanner
             resetLots = Chip(MapIcon.None, false, "reset");
             familyEdit = Chip(MapIcon.Home, false, "funds");
             skillEdit = Chip(MapIcon.Pencil, false, "skills");
+            careerEdit = Chip(MapIcon.Pencil, false, "career");
+            careerEdit.Name = "CareerEdit";
             relationView = Chip(MapIcon.Link, false, "relationship");
             genealogyView = Chip(MapIcon.Link, false, "genealogy");
             lotEdit = Chip(MapIcon.Home, false, "lotEdit");
@@ -138,6 +140,7 @@ namespace SimsTrayPlanner
             lotCard.RemovePlacement += RemoveSelectedPlacement;
             familyEdit.Click += async (sender, args) => await OpenLotHouseholdEditor(HouseholdEditorSection.Funds);
             skillEdit.Click += async (sender, args) => await OpenLotHouseholdEditor(HouseholdEditorSection.Skills);
+            careerEdit.Click += async (sender, args) => await OpenLotSimSkills(true);
             relationView.Click += async (sender, args) => await OpenLotRelationshipEditor();
             genealogyView.Click += async (sender, args) => await OpenLotGenealogyEditor();
             quick.Click += async (sender, args) => await Randomize();
@@ -166,6 +169,7 @@ namespace SimsTrayPlanner
             quick.Text = L("빠른 마을 편집", "Quick move");
             familyEdit.Text = L("가족·자금", "Household");
             skillEdit.Text = L("심·기술", "Sims & skills");
+            careerEdit.Text = L("직업", "Career");
             relationView.Text = L("관계", "Relations");
             genealogyView.Text = L("혈연", "Family tree");
             export.Text = L("CSV 저장", "Export CSV");
@@ -191,7 +195,8 @@ namespace SimsTrayPlanner
             SetTip(lotList, L("부지 목록(땅)\n이 월드의 부지를 찾아 지도에서 선택합니다.", "Lot list\nFind and select a lot in this world."));
             SetTip(quick, L("빠른 마을 편집\n라이브러리 가족을 빈 부지에 무작위로 예약합니다.", "Quick world edit\nQueue library households for random vacant homes."));
             SetTip(resetLots, L("부지 초기화\n모든 예약을 취소하거나 선택한 범위의 부지를 비웁니다.", "Reset lots\nCancel all reservations or clear residential lots in a chosen scope."));
-            SetTip(skillEdit, L("기술 / 스킬\n선택한 주민의 기술 경험치를 확인하거나 편집합니다.", "Skills\nView or edit supported skills for this household."));
+            SetTip(skillEdit, L("기술 / 스킬\n선택한 심의 기술 레벨, 상태와 특성을 편집합니다.", "Skills\nEdit skill levels, Sim state and traits."));
+            SetTip(careerEdit, L("직업\n직업·직급·학교 등록 상태를 편집합니다.", "Career\nEdit occupations, career levels and school enrollment."));
             SetTip(relationView, L("인간관계\n다른 가구의 심과 친구·연인 관계를 설정합니다.",
                 "Relationships\nSet friendship and dating with Sims from other households."));
             SetTip(genealogyView, L("혈연\n심의 세대와 가족 연결을 편집합니다.", "Family tree\nEdit generations and family links."));
@@ -317,8 +322,12 @@ namespace SimsTrayPlanner
             graphics.SmoothingMode = SmoothingMode.AntiAlias;
             var all = new[] { newSave, saveChanges, loadSave, libraryMenu, moreMenu };
             DrawRail(graphics, all, upper);
-            DrawRail(graphics, new[] { quick, resetLots, skillEdit, relationView, genealogyView, lotEdit, familyEdit }
-                .Where(button => button.Visible).ToArray(), lower);
+            DrawRail(graphics, BottomRailButtons().Where(button => button.Visible).ToArray(), lower);
+        }
+
+        private Button[] BottomRailButtons()
+        {
+            return new[] { quick, resetLots, skillEdit, careerEdit, relationView, genealogyView, lotEdit, familyEdit };
         }
 
         private void DrawRail(Graphics graphics, Button[] controls, int offset)
@@ -401,13 +410,18 @@ namespace SimsTrayPlanner
             int bottomY = height - icon - ChromePixels(10) + lower;
             lotList.SetBounds(width - margin - icon, bottomY, icon, icon);
             queueMenu.SetBounds(lotList.Left - ChromePixels(122), bottomY + ChromePixels(3), ChromePixels(115), ChromePixels(37));
-            var bottom = new[] { quick, resetLots, skillEdit, relationView, genealogyView, lotEdit, familyEdit }.Where(item => item.Visible).ToList();
-            int total = bottom.Count * icon + Math.Max(0, bottom.Count - 1) * gap;
-            int x = (width - total) / 2;
+            var bottom = BottomRailButtons().Where(item => item.Visible).ToList();
+            int railLeft = englishButton.Right + ChromePixels(12);
+            int railRight = queueMenu.Left - ChromePixels(12);
+            int railGap = Math.Min(gap, Math.Max(ChromePixels(3), (railRight - railLeft) / Math.Max(1, bottom.Count * 5)));
+            int railIcon = Math.Min(icon, Math.Max(1, (railRight - railLeft -
+                Math.Max(0, bottom.Count - 1) * railGap) / Math.Max(1, bottom.Count)));
+            int total = bottom.Count * railIcon + Math.Max(0, bottom.Count - 1) * railGap;
+            int x = Clamp((width - total) / 2, railLeft, Math.Max(railLeft, railRight - total));
             foreach (var button in bottom)
             {
-                button.SetBounds(x, bottomY, icon, icon);
-                x += icon + gap;
+                button.SetBounds(x, bottomY + (icon - railIcon) / 2, railIcon, railIcon);
+                x += railIcon + railGap;
             }
             int statusWidth = Math.Min(ChromePixels(584), Math.Max(ChromePixels(270), width - ChromePixels(480)));
             int statusHeight = Math.Max(ChromePixels(24), notice.Font.Height + ChromePixels(7));

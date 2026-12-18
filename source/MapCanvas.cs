@@ -10,6 +10,7 @@ namespace SimsTrayPlanner
     internal sealed class MapLotPreview
     {
         internal string Text, Photo;
+        internal bool? AvailableForMoveIn;
     }
 
     internal sealed class MapCanvas : Control
@@ -311,9 +312,17 @@ namespace SimsTrayPlanner
             TextRenderer.DrawText(graphics, detail, Body, new Rectangle(12, middle + 4, width, 22), Muted, flags);
         }
 
+        private bool IsAvailableForMoveIn(LotEntry lot)
+        {
+            MapLotPreview occupant;
+            if (projected.TryGetValue(lot.ZoneId, out occupant) && occupant.AvailableForMoveIn.HasValue)
+                return occupant.AvailableForMoveIn.Value;
+            return PlacementRules.CanAssign(lot);
+        }
+
         private void DrawHit(Graphics graphics, Hit hit, bool hot)
         {
-            Color color = hit.Target.Lots.Any(PlacementRules.CanAssign) ? Free : Other;
+            Color color = hit.Target.Lots.Any(IsAvailableForMoveIn) ? Free : Other;
             PointF[] area = hit.Outline ?? (hit.GlowOutline == null ? hit.SelectionOutline : null);
             if (hot && area != null)
             {
@@ -352,7 +361,8 @@ namespace SimsTrayPlanner
             string state;
             Image thumbnail = null;
             if (hit.Target.IsBuilding)
-                state = string.Format(EditorLocale.Text("호실 {0}개 · 선택해서 확인", "Units: {0} · Click to view"), hit.Target.Lots.Count);
+                state = EditorLocale.Format("호실 {0}개 · 입주 가능 {1}개", "{0} units · {1} available",
+                    hit.Target.Lots.Count, hit.Target.Lots.Count(IsAvailableForMoveIn));
             else
             {
                 LotEntry lot = hit.Target.Lots[0];
@@ -361,9 +371,13 @@ namespace SimsTrayPlanner
                     state = occupant.Text;
                     thumbnail = tipPhotos.Get(occupant.Photo);
                 }
-                else if (PlacementRules.CanAssign(lot)) state = EditorLocale.Text("빈 주거 부지", "Vacant residence");
+                else if (IsAvailableForMoveIn(lot)) state = lot.IsPlex
+                    ? EditorLocale.Text("빈 세대 · 입주 가능", "Vacant unit · Move-in available")
+                    : EditorLocale.Text("빈 주거 부지", "Vacant residence");
                 else if (lot.Status == "occupied") state = EditorLocale.Text("거주 중", "Occupied");
                 else if (lot.Status == "unknown" || lot.Status == "conflict") state = EditorLocale.Text("점유 상태 확인 필요", "Occupancy needs review");
+                else if (lot.Status == "free" && lot.IsPlex && lot.VenueId == 28614UL)
+                    state = EditorLocale.Text("빈 세대 · 입주 지원 안 됨", "Vacant unit · Move-in unsupported");
                 else state = EditorLocale.Text("부지 정보", "Lot details");
             }
             string title = hit.Target.IsBuilding ? hit.Target.Title : EditorLocale.Lot(hit.Target.Lots[0]);

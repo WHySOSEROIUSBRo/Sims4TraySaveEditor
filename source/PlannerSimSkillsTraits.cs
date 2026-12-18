@@ -9,9 +9,10 @@ namespace SimsTrayPlanner
         private void FillSimSkillsTraits(SimSkillsEntry entry, SimStateChange pending, bool traitsReady)
         {
             var view = entry.View;
+            if (view.RefreshSkillOptions != null) view.RefreshSkillOptions();
             var queued = (pending == null || pending.Traits == null ? new SimTraitChange[0] : pending.Traits)
                 .ToDictionary(change => change.Id);
-            bool canEdit = traitsReady && CompatibleSave && SimTraitCatalog.CanEditTraits(entry.Sim);
+            bool canEdit = traitsReady && CompatibleSave && !entry.Sim.IsDeceased && entry.Sim.SpeciesCode.GetValueOrDefault() <= 1;
             string editBlocked = !CompatibleSave ? L("이 버전의 세이브는 읽기 전용입니다.", "This save version is read-only.") :
                 !traitsReady ? L("모드의 특성 설정을 읽지 못했습니다.", "The mod trait overrides could not be read.") :
                 !canEdit ? L("이 심의 특성은 현재 편집을 지원하지 않습니다.", "Trait editing is unavailable for this Sim.") : null;
@@ -21,6 +22,7 @@ namespace SimsTrayPlanner
                 view.TraitChoices.Add(new SimSkillsTraitOption {
                     Id = choice.Id, Name = choice.Name,
                     SearchText = String.Join(" ", choice.Korean, choice.English, choice.TuningName, id,
+                        choice.RequiredPack, SimTraitCatalog.CategoryLabel(choice.Category), choice.Category.ToString(),
                         "0x" + choice.Id.ToString("X", CultureInfo.InvariantCulture))
                 });
             }
@@ -29,10 +31,18 @@ namespace SimsTrayPlanner
                 foreach (var choice in SimTraitCatalog.Choices) {
                     var option = view.TraitChoices.First(item => item.Id == choice.Id);
                     bool overridden = TraitCatalog.HasOverride(choice.Id), fitsAge = (choice.AgeMask & age) != 0;
-                    option.CanAdd = canEdit && !overridden && fitsAge;
+                    bool installed = SimTraitCatalog.IsAvailable(choice);
+                    option.CanAdd = canEdit && !overridden && installed && fitsAge;
                     option.BlockReason = overridden ?
                         L("모드가 덮어쓴 특성이어서 원래 설정을 보존합니다.", "A mod overrides this trait. Its settings are preserved.") :
+                        !installed ? LF("필요한 팩 {0}을 설치하면 이 특성을 추가할 수 있습니다.", "Install pack {0} to use this trait.", choice.RequiredPack) :
                         !fitsAge ? L("현재 생애 단계에서는 이 특성을 추가할 수 없습니다.", "This trait is unavailable for the current life stage.") : editBlocked;
+                }
+                foreach (var item in view.TraitItems) {
+                    var definition = SimTraitCatalog.Choices.FirstOrDefault(choice => choice.Id == item.Id);
+                    bool writable = definition != null && canEdit && SimTraitCatalog.IsSupportedAge(age) &&
+                        SimTraitCatalog.IsAvailable(definition) && !TraitCatalog.HasOverride(item.Id);
+                    item.CanRemove = !item.ManagedBySchool && (writable || item.Present != item.OriginalPresent);
                 }
             };
             view.RefreshTraitOptions();
@@ -54,7 +64,9 @@ namespace SimsTrayPlanner
                 SimTraitChange change;
                 bool present = queued.TryGetValue(id, out change) ? change.Add : original;
                 var choice = view.TraitChoices.FirstOrDefault(option => option.Id == id);
-                bool removable = SimTraitCatalog.IsEditable(id) && canEdit && !TraitCatalog.HasOverride(id);
+                var definition = SimTraitCatalog.Choices.FirstOrDefault(candidate => candidate.Id == id);
+                bool removable = definition != null && canEdit && SimTraitCatalog.IsSupportedAge(TraitEditingAge(entry)) &&
+                    SimTraitCatalog.IsAvailable(definition) && !TraitCatalog.HasOverride(id);
                 view.TraitItems.Add(new SimSkillsTrait {
                     Id = id, Name = choice == null ? EditorLabels.Trait(id) : choice.Name,
                     OriginalPresent = original, Present = present, CanRemove = removable || original != present,
@@ -73,7 +85,9 @@ namespace SimsTrayPlanner
                 var overridden = edits.FirstOrDefault(edit => TraitCatalog.HasOverride(edit.Id));
                 if (overridden != null) return LF("{0} · 모드가 덮어쓴 특성 {1}의 편집을 취소하세요.",
                     "{0} · Undo the edit to {1}, which is overridden by a mod.", view.DisplayName, EditorLabels.Trait(overridden.Id));
-                string issue = !canEdit ? editBlocked : SimTraitCatalog.Check(TraitEditingAge(entry), entry.Sim.Traits,
+                string issue = !canEdit ? editBlocked : !SimTraitCatalog.IsSupportedAge(TraitEditingAge(entry))
+                    ? L("어린이 이상 심의 특성을 편집할 수 있습니다.", "Trait edits apply to children and older Sims.")
+                    : SimTraitCatalog.Check(TraitEditingAge(entry), entry.Sim.Traits,
                     view.TraitItems.Where(item => item.Present).Select(item => item.Id).ToArray(), edits);
                 return issue == null ? null : view.DisplayName + " · " + issue;
             };
@@ -87,7 +101,7 @@ namespace SimsTrayPlanner
 
         private static SimTraitChange[] SimSkillsTraitEdits(SimSkillsMember view)
         {
-            return view.TraitItems.Where(item => item.Present != item.OriginalPresent)
+            return view.TraitItems.Where(item => !item.ManagedBySchool && item.Present != item.OriginalPresent)
                 .OrderBy(item => item.Id).Select(item => new SimTraitChange { Id = item.Id, Add = item.Present }).ToArray();
         }
     }

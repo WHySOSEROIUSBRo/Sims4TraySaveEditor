@@ -11,51 +11,68 @@ namespace SimsTrayPlanner
         public bool Add;
     }
 
+    internal enum SimTraitCategory { Personality, Reward, Aspiration }
+
     internal sealed class SimTraitChoice
     {
         public readonly ulong Id;
-        public readonly string Korean, English, TuningName;
+        public readonly string Korean, English, TuningName, RequiredPack;
+        internal readonly SimTraitCategory Category;
         internal readonly ulong AgeMask;
         internal readonly ulong[] Conflicts;
 
-        internal SimTraitChoice(ulong id, string korean, string english, string tuningName, ulong ageMask, params ulong[] conflicts)
+        internal SimTraitChoice(ulong id, string korean, string english, string tuningName, ulong ageMask,
+            string requiredPack, SimTraitCategory category, params ulong[] conflicts)
         {
             Id = id;
             Korean = korean;
             English = english;
             TuningName = tuningName;
             AgeMask = ageMask;
+            RequiredPack = requiredPack;
+            Category = category;
             Conflicts = conflicts;
         }
 
         public string Name {
             get {
                 string name;
-                return TraitCatalog.TryGetName(Id, EditorLocale.English, out name) ? name : EditorLocale.Text(Korean, English);
+                return TraitCatalog.TryGetLocalizedName(Id, EditorLocale.English, out name) ? name : EditorLocale.Text(Korean, English);
             }
         }
     }
 
     internal static class SimTraitCatalog
     {
-        private const ulong ChildThroughElder = 4 | 8 | 16 | 32 | 64;
-        private const ulong TeenThroughElder = 8 | 16 | 32 | 64;
-
-        // The installed stock tuning has no add/remove loot, trait statistics, or dependent timed buffs on these choices.
-        internal static readonly IReadOnlyList<SimTraitChoice> Choices = Array.AsReadOnly(new[] {
-            new SimTraitChoice(27918, "예술 애호가", "Art Lover", "trait_ArtLover", ChildThroughElder),
-            new SimTraitChoice(16826, "의리", "Bro", "trait_Bro", TeenThroughElder, 427231),
-            new SimTraitChoice(9322, "쾌활함", "Cheerful", "trait_Cheerful", ChildThroughElder, 9332, 16845, 379635, 427231),
-            new SimTraitChoice(16832, "덜렁이", "Clumsy", "trait_Clumsy", TeenThroughElder, 230745),
-            new SimTraitChoice(16850, "창의적", "Creative", "trait_Creative", ChildThroughElder),
-            new SimTraitChoice(27917, "천재", "Genius", "trait_Genius", ChildThroughElder),
-            new SimTraitChoice(9337, "익살꾼", "Goofball", "trait_Goofball", ChildThroughElder, 9620)
-        });
+        internal static readonly IReadOnlyList<SimTraitChoice> Choices = SimTraitChoiceData.Choices;
 
         private static readonly Dictionary<ulong, SimTraitChoice> ById = Choices.ToDictionary(choice => choice.Id);
+        private static readonly Lazy<string> GameRoot = new Lazy<string>(WorldMapData.FindInstallation);
 
         internal static bool IsEditable(ulong id) { return ById.ContainsKey(id); }
         internal static IEnumerable<ulong> PersonalityIds { get { return SimTraitStockMetadata.PersonalityIds; } }
+
+        internal static SimTraitCategory? CategoryOf(ulong id)
+        {
+            SimTraitChoice choice;
+            if (ById.TryGetValue(id, out choice)) return choice.Category;
+            return SimTraitStockMetadata.IsPersonality(id) ? (SimTraitCategory?)SimTraitCategory.Personality : null;
+        }
+
+        internal static bool IsAvailable(SimTraitChoice choice)
+        {
+            return String.IsNullOrEmpty(choice.RequiredPack) ||
+                (GameRoot.Value != null && File.Exists(Path.Combine(GameRoot.Value, choice.RequiredPack, "SimulationFullBuild0.package")));
+        }
+
+        internal static string CategoryLabel(SimTraitCategory category)
+        {
+            switch (category) {
+                case SimTraitCategory.Personality: return EditorLocale.Text("성격 특성", "Personality");
+                case SimTraitCategory.Reward: return EditorLocale.Text("보상 특성", "Reward");
+                default: return EditorLocale.Text("야망 보너스", "Aspiration bonus");
+            }
+        }
 
         internal static bool CanEditTraits(SavedSim sim)
         {
@@ -66,8 +83,8 @@ namespace SimsTrayPlanner
 
         internal static string Check(SavedSim sim, IReadOnlyCollection<ulong> projectedTraits, SimTraitChange[] edits)
         {
-            if (!CanEditTraits(sim)) return EditorLocale.Text("어린이 이상 생존 인간 심의 성격 특성을 편집할 수 있습니다.",
-                "Personality traits can be edited for living human Sims who are children or older.");
+            if (!CanEditTraits(sim)) return EditorLocale.Text("어린이 이상 생존 인간 심의 특성을 편집할 수 있습니다.",
+                "Traits can be edited for living human Sims who are children or older.");
             return Check(sim.AgeFlags.GetValueOrDefault(), sim.Traits, projectedTraits, edits);
         }
 
@@ -77,10 +94,13 @@ namespace SimsTrayPlanner
             {
                 SimTraitChoice option;
                 if (!ById.TryGetValue(edit.Id, out option))
-                    return EditorLocale.Text("검증된 기본 성격 특성만 편집할 수 있습니다.", "Only verified base-game personality traits can be edited.");
+                    return EditorLocale.Text("검증된 게임 특성만 편집할 수 있습니다.", "Only verified game traits can be edited.");
                 if (TraitCatalog.HasOverride(edit.Id))
                     return EditorLocale.Format("모드가 {0} 특성의 동작을 바꾸고 있어 편집할 수 없습니다.",
                         "A mod overrides {0}, so its stock behavior could not be verified.", option.Name);
+                if (!IsAvailable(option))
+                    return EditorLocale.Format("{0} 특성에 필요한 팩 {1}이 설치되어 있지 않습니다.",
+                        "{0} requires pack {1}, which is not installed.", option.Name, option.RequiredPack);
                 if (!edit.Add) continue;
                 if ((option.AgeMask & age) == 0)
                     return EditorLocale.Format("{0} 특성은 현재 나이 단계에서 장착할 수 없습니다.",
@@ -96,6 +116,8 @@ namespace SimsTrayPlanner
                 }
             }
 
+            // Reward and aspiration bonuses do not occupy CAS personality slots.
+            if (!edits.Any(edit => SimTraitStockMetadata.IsPersonality(edit.Id))) return null;
             int before = initialTraits.Distinct().Count(SimTraitStockMetadata.IsPersonality);
             int after = projectedTraits.Distinct().Count(SimTraitStockMetadata.IsPersonality);
             if (after == 0)
@@ -124,10 +146,10 @@ namespace SimsTrayPlanner
         private static void ValidateTraits(SimTraitChange[] edits)
         {
             if (edits == null || edits.Length == 0) return;
-            if (edits.Length > 12 || edits.Any(edit => edit == null || !SimTraitCatalog.IsEditable(edit.Id)) ||
+            if (edits.Length > SimTraitCatalog.Choices.Count || edits.Any(edit => edit == null || !SimTraitCatalog.IsEditable(edit.Id)) ||
                 edits.Select(edit => edit.Id).Distinct().Count() != edits.Length)
-                throw KinshipProblem("중복 없이 검증된 성격 특성만 추가하거나 해제해 주세요.",
-                    "Add or remove only verified personality traits, with one change per trait.");
+                throw KinshipProblem("중복 없이 검증된 특성만 추가하거나 해제해 주세요.",
+                    "Add or remove only verified traits, with one change per trait.");
         }
 
         private static void ApplyTraits(SaveRecords records, EditorSaveMessage sim, SimTraitChange[] edits, AppliedSimState expected)
@@ -143,8 +165,8 @@ namespace SimsTrayPlanner
             var projected = initial.Where(id => !removed.Contains(id)).Concat(added).ToArray();
             ulong age = sim.Number(8, 0);
             if (!SimTraitCatalog.IsSupportedAge(age))
-                throw KinshipProblem("어린이 이상 생존 인간 심의 성격 특성을 편집할 수 있습니다.",
-                    "Personality traits can be edited for living human Sims who are children or older.");
+                throw KinshipProblem("어린이 이상 생존 인간 심의 특성을 편집할 수 있습니다.",
+                    "Traits can be edited for living human Sims who are children or older.");
             string problem = SimTraitCatalog.Check(age, initial, projected, edits);
             if (problem != null) throw new InvalidDataException(problem);
 

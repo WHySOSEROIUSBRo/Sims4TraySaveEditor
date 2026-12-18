@@ -10,11 +10,40 @@ namespace SimsTrayPlanner
         internal Func<string> ValidateTraitChanges;
         internal Func<SimSkillsStateField, bool> StateChanged;
         internal Action RefreshTraitOptions;
+        internal Action RefreshSkillOptions;
+        internal Action RefreshCareerOptions;
+        internal Action RefreshSchoolOptions;
         internal readonly List<SimSkillsSkill> Skills = new List<SimSkillsSkill>();
         internal ulong[] LearnableSkills = new ulong[0];
         internal readonly List<SimSkillsTrait> TraitItems = new List<SimSkillsTrait>();
         internal readonly List<SimSkillsTraitOption> TraitChoices = new List<SimSkillsTraitOption>();
         internal readonly List<SimSkillsStateField> State = new List<SimSkillsStateField>();
+        internal readonly List<SimSkillsCareer> Careers = new List<SimSkillsCareer>();
+        internal CareerChoice[] CareerChoices = new CareerChoice[0];
+        internal string CareerAdditionBlockedReason;
+        internal bool CareerDataLoaded;
+        internal SimSkillsSchool School;
+
+        internal void ProjectSchoolTrait()
+        {
+            var item = TraitItems.Find(trait => trait.Id == SimSchoolCatalog.DropoutTrait);
+            if (School == null || !School.Visible || School.IsElementary || !School.Value.HasValue) {
+                if (item != null && item.ManagedBySchool) item.Present = item.OriginalPresent;
+                return;
+            }
+            if (item == null && School.Value.Value) {
+                item = new SimSkillsTrait { Id = SimSchoolCatalog.DropoutTrait,
+                    ManagedBySchool = true };
+                TraitItems.Add(item);
+            }
+            if (item == null) return;
+            item.ManagedBySchool = true;
+            item.Name = EditorLocale.Text("고등학교 중퇴자", "High School Dropout");
+            item.CanRemove = false;
+            item.Present = School.Value.Value;
+            item.BlockReason = EditorLocale.Text("고등학교 상태에 맞춰 자동으로 관리됩니다.",
+                "Managed automatically by the high school enrollment setting.");
+        }
 
         internal string DisplayName {
             get {
@@ -24,11 +53,36 @@ namespace SimsTrayPlanner
         }
     }
 
+    internal sealed class SimSkillsSchool
+    {
+        internal bool? Original, Value;
+        internal bool Visible, CanEdit;
+        internal string Grade, BlockReason, OtherExitLabel;
+        internal bool IsElementary, GradeCanEdit;
+        internal int? OriginalGrade, GradeLevel;
+        internal int[] AvailableGrades = new int[0];
+        internal string GradeBlockedReason;
+        internal bool Changed { get { return Visible && Original != Value; } }
+        internal bool GradeChanged { get { return Visible && Value != true && GradeLevel.HasValue && OriginalGrade != GradeLevel; } }
+    }
+
+    internal sealed class SimSkillsCareer
+    {
+        internal ulong CareerId, OriginalTrackId, TrackId;
+        internal int? OriginalLevel, Level;
+        internal bool CanEdit, IsOccupation;
+        internal string OriginalName, BlockReason;
+
+        internal bool Changed { get { return OriginalLevel != Level ||
+            (Level.HasValue && OriginalTrackId != TrackId); } }
+    }
+
     internal sealed class SimSkillsTrait
     {
         internal ulong Id;
         internal string Name, BlockReason;
         internal bool CanRemove, Present, OriginalPresent;
+        internal bool ManagedBySchool;
     }
 
     internal sealed class SimSkillsTraitOption
@@ -53,7 +107,7 @@ namespace SimsTrayPlanner
         internal string BlockReason;
         internal decimal? Original, Value;
         internal decimal Minimum, Maximum, Increment;
-        internal bool CanEdit, IsMotive;
+        internal bool CanEdit, IsMotive, BrowseOptions;
         internal readonly List<SimSkillsStateOption> Options = new List<SimSkillsStateOption>();
     }
 

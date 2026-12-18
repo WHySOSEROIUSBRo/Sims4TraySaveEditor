@@ -18,6 +18,7 @@ namespace SimsTrayPlanner
                     if (IsDisposed || member != selected) return;
                     var scroll = detailViewport.AutoScrollPosition;
                     FillState();
+                    RefreshSkillList();
                     LayoutState();
                     detailViewport.AutoScrollPosition = new Point(-scroll.X, -scroll.Y);
                     var control = stateRows.OfType<StateRow>().FirstOrDefault(row => row.Field == field);
@@ -51,7 +52,7 @@ namespace SimsTrayPlanner
                 display = Caption(field.DisplayValue ?? L("확인 안 됨", "Unverified"));
                 display.AccessibleName = field.Label;
                 Controls.AddRange(new Control[] { caption, display });
-                if (field.CanEdit && field.Options.Count > 0) {
+                if ((field.CanEdit || field.BrowseOptions) && field.Options.Count > 0) {
                     choose = new RelationshipChip(ChoiceText()) {
                         AccessibleName = field.Label, Name = "Choose-" + field.Key, BackColor = Color.White
                     };
@@ -101,6 +102,12 @@ namespace SimsTrayPlanner
                 bool changed = Field.Value != Field.Original;
                 choose.Text = ChoiceText();
                 choose.Face = changed ? Color.FromArgb(227, 241, 242) : RelationshipChip.Quiet;
+                var before = Field.Options.FirstOrDefault(option => option.Value == Field.Original);
+                var after = Field.Options.FirstOrDefault(option => option.Value == Field.Value);
+                string tip = changed && before != null && after != null ? before.Label + " → " + after.Label :
+                    Field.BlockReason ?? Field.Label;
+                if (after != null && after.BlockReason != null) tip += Environment.NewLine + after.BlockReason;
+                owner.tips.SetToolTip(choose, tip);
                 choose.Invalidate();
             }
 
@@ -111,8 +118,11 @@ namespace SimsTrayPlanner
                     RenderMode = ToolStripRenderMode.Professional, ShowItemToolTips = true };
                 choices = menu;
                 foreach (var option in Field.Options) {
-                    var item = new ToolStripMenuItem(option.Label) {
-                        Checked = option.Value == Field.Value, Enabled = option.BlockReason == null,
+                    string text = Field.BrowseOptions && option.BlockReason != null ?
+                        option.Label + "  ·  " + option.BlockReason : option.Label;
+                    var item = new ToolStripMenuItem(text) {
+                        Checked = option.Value == Field.Value,
+                        Enabled = option.BlockReason == null && (Field.CanEdit || option.Value == Field.Value),
                         ToolTipText = option.BlockReason, AccessibleDescription = option.BlockReason
                     };
                     item.Click += (sender, args) => {
@@ -207,6 +217,7 @@ namespace SimsTrayPlanner
             {
                 owner.tips.SetToolTip(caption, null);
                 owner.tips.SetToolTip(display, null);
+                if (choose != null) owner.tips.SetToolTip(choose, null);
                 if (include != null) owner.tips.SetToolTip(include, null);
             }
 

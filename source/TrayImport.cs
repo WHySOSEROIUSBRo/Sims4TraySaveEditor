@@ -11,6 +11,7 @@ namespace SimsTrayPlanner
         internal readonly bool CanImport;
         internal readonly string BlockingReason;
         internal readonly int OmittedExternalParents;
+        internal readonly int OmittedExternalRomanticLinks;
         private readonly bool memberTransfer;
 
         internal string Warning
@@ -20,18 +21,24 @@ namespace SimsTrayPlanner
                 if (memberTransfer) return EditorLocale.Text(
                     "출처 가구의 부모·배우자·인간관계는 복사하지 않습니다. 필요한 가족 관계는 족보에서 연결하세요.",
                     "Relationships from the source household are left behind. Use the family tree to add the family links you need.");
-                return OmittedExternalParents == 0 ? null : EditorLocale.Format(
+                var warnings = new List<string>();
+                if (OmittedExternalParents != 0) warnings.Add(EditorLocale.Format(
                     "새 세이브에서 다른 가구의 부모 연결 {0}건을 생략합니다. 해당 심의 신원을 확인할 수 없습니다.",
-                    "The new save will omit {0} parent links outside this household because the Sims could not be identified.",
-                    OmittedExternalParents);
+                    "The new save will omit {0} parent links outside this household because the Sims could not be identified.", OmittedExternalParents));
+                if (OmittedExternalRomanticLinks != 0) warnings.Add(EditorLocale.Format(
+                    "다른 가구의 약혼 또는 연인 연결 {0}건을 생략합니다. 해당 심의 신원을 확인할 수 없습니다.",
+                    "The new save will omit {0} fiancé or dating links outside this household because the Sims could not be identified.", OmittedExternalRomanticLinks));
+                return warnings.Count == 0 ? null : String.Join(Environment.NewLine, warnings);
             }
         }
 
-        internal TrayImportPreflight(string blockingReason, int omittedExternalParents, bool memberTransfer = false)
+        internal TrayImportPreflight(string blockingReason, int omittedExternalParents, bool memberTransfer = false,
+            int omittedExternalRomanticLinks = 0)
         {
             CanImport = blockingReason == null;
             BlockingReason = blockingReason;
             OmittedExternalParents = omittedExternalParents;
+            OmittedExternalRomanticLinks = omittedExternalRomanticLinks;
             this.memberTransfer = memberTransfer;
         }
     }
@@ -45,10 +52,11 @@ namespace SimsTrayPlanner
 
         private sealed class Member
         {
-            internal ulong OriginalId, NewId, Partner;
+            internal ulong OriginalId, NewId, Partner, Fiance;
             internal EditorSaveMessage Source, Attributes, Native;
             internal bool HasOccultState;
             internal readonly List<Relation> Parents = new List<Relation>();
+            internal readonly List<ulong> Steadies = new List<ulong>();
             internal readonly Dictionary<ulong, ulong> TreeEdges = new Dictionary<ulong, ulong>();
         }
 
@@ -58,7 +66,7 @@ namespace SimsTrayPlanner
             internal EditorSaveMessage FamilyData, Household;
             internal List<Member> Members;
             internal Dictionary<ulong, Member> OriginalMembers;
-            internal int OmittedExternalParents;
+            internal int OmittedExternalParents, OmittedExternalRomanticLinks;
         }
 
         internal ulong HouseholdId;
@@ -118,6 +126,7 @@ namespace SimsTrayPlanner
                 if (nodes.Count != 1 || (familyEdited
                         ? !SameExcept(sim.Message(30, true), written.Message(30, true), 14) ||
                             !SameExcept(node, nodes[0], 4, 5)
+                        : datingEdited ? !SameExcept(node, nodes[0], 4)
                         : !node.Serialize().SequenceEqual(nodes[0].Serialize())) ||
                     !SameExcept(sim, written, allowed.ToArray()))
                     throw new InvalidDataException("추가한 심의 외형·의상·특성·기술 또는 족보를 다시 확인할 수 없습니다.");
@@ -135,7 +144,7 @@ namespace SimsTrayPlanner
             {
                 Candidate candidate = ReadCandidate(path, expectedSha256, excludedSimIds);
                 ValidateFamilyName(candidate.Household.Text(3));
-                return new TrayImportPreflight(null, candidate.OmittedExternalParents);
+                return new TrayImportPreflight(null, candidate.OmittedExternalParents, false, candidate.OmittedExternalRomanticLinks);
             }
             catch (InvalidDataException error) { return new TrayImportPreflight(error.Message, 0); }
             catch (Exception error)
@@ -294,16 +303,21 @@ namespace SimsTrayPlanner
             if (!allowGuardianFromAdditions) RequireHouseholdGuardian(members);
 
             var originals = members.ToDictionary(member => member.OriginalId);
-            int omitted = 0;
+            int omitted = 0, outsideRomance = 0;
             foreach (Member member in members)
             {
                 member.Parents.RemoveAll(relation => excluded.Contains(relation.Target));
                 if (excluded.Contains(member.Partner)) member.Partner = 0;
+                if (excluded.Contains(member.Fiance)) member.Fiance = 0;
+                member.Steadies.RemoveAll(excluded.Contains);
+                if (member.Fiance != 0 && !originals.ContainsKey(member.Fiance)) { member.Fiance = 0; outsideRomance++; }
+                outsideRomance += member.Steadies.RemoveAll(id => !originals.ContainsKey(id));
                 // The Tray gives only a source ID for these external people. There is
                 // no appearance or identity record that can be verified against this save.
                 omitted += member.Parents.RemoveAll(relation => !originals.ContainsKey(relation.Target));
                 VerifyPartner(member, originals);
             }
+            foreach (Member member in members) VerifyRomanticPartners(member, originals);
             foreach (Member member in members)
                 VerifyAncestors(member, originals, new HashSet<ulong>());
 
@@ -314,7 +328,8 @@ namespace SimsTrayPlanner
             household.Bytes(16);
             data.Number(3, 0);
             return new Candidate { Input = input, FamilyData = data, Household = household,
-                Members = members, OriginalMembers = originals, OmittedExternalParents = omitted };
+                Members = members, OriginalMembers = originals, OmittedExternalParents = omitted,
+                OmittedExternalRomanticLinks = outsideRomance };
         }
 
         private static void RequireHouseholdGuardian(List<Member> members)
@@ -373,7 +388,8 @@ namespace SimsTrayPlanner
         {
             var member = new Member {
                 Source = source, Attributes = source.Message(30), OriginalId = source.Number(1, 1, true),
-                Partner = keepRelationships ? source.Number(15, 1) : 0
+                Partner = keepRelationships ? source.Number(15, 1) : 0,
+                Fiance = keepRelationships ? source.Number(68, 1) : 0
             };
             ulong species = source.Number(60, 0), age = source.Number(8, 0, true), gender = source.Number(7, 0, true);
             if (member.OriginalId == 0 || (gender != 4096 && gender != 8192))
@@ -394,8 +410,16 @@ namespace SimsTrayPlanner
             if ((nameKey != 0 || lastNameKey != 0) && String.IsNullOrWhiteSpace(lastName))
                 throw new InvalidDataException(EditorLocale.Text("이 심의 번역용 이름 키는 있지만 족보에 사용할 원문 성이 없습니다.",
                     "This Sim has a localized name key but no literal surname for the family tree."));
-            if (keepRelationships && (source.Number(68, 1) != 0 || !EmptyMessage(source.Message(72))))
-                throw new InvalidDataException("약혼이나 연인 관계를 이 등록 경로로 이관할 수 없습니다.");
+            if (keepRelationships && source.Message(72) != null)
+            {
+                var steadies = source.Message(72);
+                if (!steadies.WithoutFields(1).IsEmpty)
+                    throw new InvalidDataException(EditorLocale.Text("연인 명단에 알 수 없는 기록이 있습니다.", "The Tray dating list contains an unknown field."));
+                var ids = steadies.FixedIds(1);
+                if (ids.Any(id => id == 0) || ids.Distinct().Count() != ids.Count)
+                    throw new InvalidDataException(EditorLocale.Text("연인 명단에 잘못된 심 ID가 있습니다.", "The Tray dating list contains an invalid Sim ID."));
+                member.Steadies.AddRange(ids);
+            }
             if (source.Number(62, 0) != 0 || source.Messages(75).Any())
                 throw new InvalidDataException("원본 세이브 전용 외형 텍스처가 필요한 Tray입니다.");
             if (source.Bytes(18, true).Length == 0 || source.Bytes(28, true).Length == 0 || !source.Message(21, true).Messages(1).Any())
@@ -493,15 +517,40 @@ namespace SimsTrayPlanner
                 throw new InvalidDataException("같은 심을 부모와 배우자로 연결할 수 없습니다.");
         }
 
+        private static void VerifyRomanticPartners(Member member, Dictionary<ulong, Member> originals)
+        {
+            var partnerIds = member.Steadies.Concat(member.Fiance == 0 ? Enumerable.Empty<ulong>() : new[] { member.Fiance }).Distinct();
+            foreach (ulong partnerId in partnerIds)
+            {
+                Member other;
+                if (partnerId == member.OriginalId || !originals.TryGetValue(partnerId, out other) ||
+                    (member.Fiance == partnerId && other.Fiance != member.OriginalId) ||
+                    (member.Steadies.Contains(partnerId) && !other.Steadies.Contains(member.OriginalId)) ||
+                    member.Parents.Any(relation => relation.Target == partnerId) ||
+                    other.Parents.Any(relation => relation.Target == member.OriginalId))
+                    throw new InvalidDataException(EditorLocale.Text("가구 내 약혼 또는 연인 관계의 상대가 서로 연결되어 있지 않거나 가족 관계와 충돌합니다.",
+                        "A fiancé or dating link within the Tray household is not reciprocal or conflicts with a parent link."));
+            }
+        }
+
         private static void RemapRelations(Member member, Dictionary<ulong, Member> originals)
         {
             if (member.Partner != 0) member.TreeEdges.Add(originals[member.Partner].NewId, 4);
+            if (member.Fiance != 0) AddRomanticTreeEdge(member, originals[member.Fiance].NewId, 8);
+            foreach (ulong id in member.Steadies) AddRomanticTreeEdge(member, originals[id].NewId, 16);
             foreach (Relation relation in member.Parents)
             {
                 Member parent = originals[relation.Target];
                 member.TreeEdges.Add(parent.NewId, 2);
                 parent.TreeEdges.Add(member.NewId, 1);
             }
+        }
+
+        private static void AddRomanticTreeEdge(Member member, ulong id, ulong flag)
+        {
+            ulong existing;
+            member.TreeEdges.TryGetValue(id, out existing);
+            member.TreeEdges[id] = existing | flag;
         }
 
         private static void VerifyAncestors(Member member, Dictionary<ulong, Member> originals, HashSet<ulong> branch)
@@ -522,6 +571,13 @@ namespace SimsTrayPlanner
             sim.SetNumber(1, 1, member.NewId);
             sim.SetNumber(4, 1, family);
             sim.SetNumber(15, 1, member.Partner == 0 ? 0 : originals[member.Partner].NewId);
+            if (member.Fiance != 0) sim.SetNumber(68, 1, originals[member.Fiance].NewId);
+            if (member.Steadies.Count != 0)
+            {
+                var steadies = Empty();
+                steadies.SetFixedIds(1, member.Steadies.Select(id => originals[id].NewId));
+                sim.SetMessage(72, steadies);
+            }
             sim.SetBytes(20, new byte[0]); // Never carry physical inventory object identities from the source save.
             // Keep all form bytes and tuning IDs as authored, including unrecognized skill/trait IDs.
             // Occult rank, learned powers and non-pet familiars have no source Sim or lot ties.
@@ -577,6 +633,7 @@ namespace SimsTrayPlanner
             var graph = Tree(root, true);
             foreach (var node in tree.OrderBy(pair => pair.Key)) graph.AppendMessage(1, node.Value);
             if (RosterAnchor != null) RosterAnchor.AppendTree(graph);
+            EditorSaveWriter.AppendImportedRomance(root, Sims);
         }
 
         internal void CaptureAppliedEdits(EditorSaveMessage root, Dictionary<ulong, EditorSaveMessage> sims,
@@ -606,28 +663,55 @@ namespace SimsTrayPlanner
                     Sims[pair.Key] = CaptureStateEdit(Sims[pair.Key], sims[pair.Key], pair.Value);
         }
 
+        internal void CaptureAppliedSocialTree(EditorSaveMessage root, ulong id)
+        {
+            var node = Tree(root, false).Messages(1).Single(row => row.Number(1, 0) == id);
+            if (!SameExcept(tree[id], node, 4))
+                throw new InvalidDataException("사교 관계 편집 중 가계도 심 정보가 변경되었습니다.");
+            tree[id] = EditorSaveMessage.Parse(node.Serialize());
+        }
+
         private static EditorSaveMessage CaptureStateEdit(EditorSaveMessage original, EditorSaveMessage edited, SimStateChange change)
         {
             var allowed = new List<int>();
             bool ageEdited = change.AgeStage.HasValue;
             bool occultEdited = change.OccultType.HasValue;
+            bool ghostEdited = occultEdited && SimOccultCatalog.IsGhost(change.OccultType.Value);
             if (ageEdited) allowed.Add(8);
             if (change.ElapsedDays.HasValue || ageEdited) allowed.AddRange(new[] { 13, 71 });
             bool commodityEdited = (change.Motives != null && change.Motives.Length != 0) || change.MoodPresetId.HasValue;
-            bool traitsEdited = ageEdited || (change.Traits != null && change.Traits.Length != 0);
+            bool traitsEdited = ghostEdited || ageEdited || change.SchoolDroppedOut.HasValue || (change.Traits != null && change.Traits.Length != 0);
             var attributes = new List<int>();
             if (commodityEdited) attributes.Add(2);
             if (traitsEdited) attributes.Add(10);
-            if (ageEdited && (original.Number(8, 0) == SimLifeStageCatalog.Teen || change.AgeStage == SimLifeStageCatalog.Teen))
+            if (change.SchoolDroppedOut.HasValue || change.SchoolGrade.HasValue || (change.Careers != null && change.Careers.Length != 0) ||
+                (ageEdited && (original.Number(8, 0) == SimLifeStageCatalog.Teen || change.AgeStage == SimLifeStageCatalog.Teen)))
                 attributes.Add(12);
             if (occultEdited) attributes.Add(17);
+            if (ghostEdited) attributes.Add(7);
             if (attributes.Count != 0) allowed.Add(30);
             if (!SameExcept(original, edited, allowed.ToArray()) ||
                 (attributes.Count != 0 && !SameExcept(original.Message(30, true), edited.Message(30, true), attributes.ToArray())) ||
-                (traitsEdited && !SameExcept(original.Message(30, true).Message(10, true), edited.Message(30, true).Message(10, true), 1)) ||
-                (occultEdited && !SameExcept(original.Message(30, true).Message(17, true), edited.Message(30, true).Message(17, true), 4)))
+                (traitsEdited && !SameExcept(original.Message(30, true).Message(10) ?? Empty(), edited.Message(30, true).Message(10) ?? Empty(), 1)) ||
+                (ghostEdited && !SameExcept(original.Message(30, true).Message(7) ?? Empty(), edited.Message(30, true).Message(7) ?? Empty(), 1, 2)) ||
+                (occultEdited && !VerifiedOccultChange(original, edited, change.OccultType.Value)))
                 throw new InvalidDataException("추가한 심의 상태 편집 범위를 벗어난 데이터 변경이 감지되었습니다.");
             return EditorSaveMessage.Parse(edited.Serialize());
+        }
+
+        private static bool VerifiedOccultChange(EditorSaveMessage original, EditorSaveMessage edited, ulong type)
+        {
+            var before = original.Message(30, true).Message(17) ?? Empty();
+            var after = edited.Message(30, true).Message(17) ?? Empty();
+            if (SameExcept(before, after, 4)) return true;
+            if (!SameExcept(before, after, 3, 4)) return false;
+
+            var former = before.Messages(3).ToArray();
+            var current = after.Messages(3).ToArray();
+            return (type == SimOccultCatalog.Alien && former.Length == 0 && current.Length == 1 &&
+                EditorSaveWriter.MatchesCapturedHumanForm(edited, current[0])) ||
+                (before.Number(4, 0) == SimOccultCatalog.Alien && former.Length == 1 && current.Length == 0 &&
+                EditorSaveWriter.MatchesCapturedHumanForm(original, former[0]));
         }
 
         private static bool SameExcept(EditorSaveMessage before, EditorSaveMessage after, params int[] permitted)
@@ -646,6 +730,7 @@ namespace SimsTrayPlanner
             if (nodes.Count != tree.Count || nodes.Select(row => row.Number(1, 0)).Distinct().Count() != tree.Count ||
                 nodes.Any(row => !row.Serialize().SequenceEqual(tree[row.Number(1, 0)].Serialize())))
                 throw new InvalidDataException("새 가족의 가계도 ID 또는 링크를 다시 확인할 수 없습니다.");
+            EditorSaveWriter.VerifyImportedRomance(root, Sims, sims);
         }
 
         private static EditorSaveMessage Tree(EditorSaveMessage root, bool create)

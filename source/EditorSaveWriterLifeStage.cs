@@ -10,7 +10,6 @@ namespace SimsTrayPlanner
         internal const ulong Teen = 8, YoungAdult = 16;
         internal const ulong TeenSchoolCareer = 9541;
         internal const ulong TeenSchoolTrack = 9546;
-        private static readonly HashSet<ulong> SchoolExitTraits = new HashSet<ulong> { 277740, 277741, 277742, 378502 };
         private static readonly HashSet<ulong> TeenCareerIds = new HashSet<ulong> {
             TeenSchoolCareer, 35157, 35218, 35219, 35220, 35221, 122818, 143285, 186513,
             199274, 208881, 260409, 273911, 276602, 276603, 276604, 276605, 277663
@@ -69,7 +68,7 @@ namespace SimsTrayPlanner
 
         internal static bool EligibleForHighSchool(IEnumerable<ulong> traits)
         {
-            return !traits.Any(SchoolExitTraits.Contains);
+            return SimSchoolCatalog.EligibleForAutomaticEnrollment(traits);
         }
 
         internal enum TeenCareerCompatibility { Compatible, Unverified, SchoolConflict, ModdedSchool }
@@ -94,19 +93,29 @@ namespace SimsTrayPlanner
             var school = active.Where(career => career.Number(1, 0) == TeenSchoolCareer).Take(2).ToArray();
             if (school.Length > 1 || (school.Length == 1 && school[0].Number(2, 0) != TeenSchoolTrack))
                 return TeenCareerCompatibility.SchoolConflict;
-            var otherJobs = active.Where(career => !TeenCareerIds.Contains(career.Number(1, 0))).ToArray();
+            var otherJobs = active.Where(career => !IsTeenCareer(career.Number(1, 0))).ToArray();
             if (otherJobs.GroupBy(career => career.Number(1, 0)).Any(group => group.Count() != 1) ||
                 otherJobs.Any(career => CareerHistoryToPreserve(careerTracker, career) == null))
                 return TeenCareerCompatibility.Unverified;
             return TeenCareerCompatibility.Compatible;
         }
 
-        internal static bool IsTeenCareer(ulong id) { return TeenCareerIds.Contains(id); }
+        internal static bool IsTeenCareer(ulong id)
+        {
+            return TeenCareerIds.Contains(id) || CareerCatalog.Choices(Teen)
+                .Any(choice => choice.CareerId == id && CareerCatalog.IsInstalled(choice));
+        }
 
         internal static EditorSaveMessage CareerHistoryToPreserve(EditorSaveMessage tracker, EditorSaveMessage active)
         {
             ulong careerId = active.Number(1, 0), trackId = active.Number(2, 0);
-            if (!AdultCareerIds.Contains(careerId) || trackId == 0 || TraitCatalog.HasCareerOverride(careerId, trackId) ||
+            CareerChoice choice;
+            ulong level = active.Number(4, 0);
+            bool verifiedOccupation = level <= Int32.MaxValue &&
+                CareerCatalog.TryGet(careerId, trackId, (int)level, out choice) &&
+                choice.CanEdit && choice.IsOccupation && CareerCatalog.IsInstalled(choice) &&
+                (choice.AgeMask & Teen) == 0 && (ulong)choice.CareerLevel == active.Number(3, 0);
+            if ((!AdultCareerIds.Contains(careerId) && !verifiedOccupation) || trackId == 0 || TraitCatalog.HasCareerOverride(careerId, trackId) ||
                 active.Number(5, 0) != 0 || active.Number(13, 1) != 0 || active.Number(14, 1) != 0 ||
                 active.Number(23, 0) != 0 || active.Number(37, 0) != 0 ||
                 !active.SelectFields(20, 22, 29, 32, 38, 39, 44).IsEmpty)
@@ -167,9 +176,27 @@ namespace SimsTrayPlanner
             {
                 if (careerTracker != null)
                 {
+                    var gameplay = OptionalChild(records.Root.Message(2), 8);
+                    ulong now = gameplay == null ? 0 : gameplay.Number(1, 0);
                     foreach (var school in careerTracker.Messages(1)
                         .Where(career => career.Number(1, 0) == SimLifeStageCatalog.TeenSchoolCareer).ToArray())
                         careerTracker.RemoveMessage(1, school);
+                    // Age-specific stock part-time jobs can have separate teen and adult
+                    // tunings. End an incompatible idle job and retain its actual history.
+                    foreach (var job in careerTracker.Messages(1).ToArray())
+                    {
+                        CareerChoice choice;
+                        ulong displayedLevel = job.Number(4, 0);
+                        if (displayedLevel > Int32.MaxValue ||
+                            !CareerCatalog.TryGet(job.Number(1, 0), job.Number(2, 0), (int)displayedLevel, out choice) ||
+                            !choice.IsOccupation || (choice.AgeMask & stage.Value) != 0)
+                            continue;
+                        if (!TryReadEditableCareer(job, out choice))
+                            throw CareerProblem("나이를 변경하기 전에 진행 중이거나 확인되지 않은 직업을 종료해 주세요.",
+                                "End the active or unverified occupation before changing the Sim's life stage.");
+                        UpdateCareerHistory(careerTracker, job, choice, now, true);
+                        careerTracker.RemoveMessage(1, job);
+                    }
                     expected.LifeStageCareers = careerTracker.Serialize();
                 }
             }

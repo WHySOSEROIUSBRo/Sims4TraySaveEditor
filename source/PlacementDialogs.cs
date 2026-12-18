@@ -102,19 +102,32 @@ namespace SimsTrayPlanner
             EditorLocale.Text("상태", "Status"));
         internal LotEntry SelectedLot { get; private set; }
 
-        internal LotListForm(string world, List<LotEntry> lots, IEnumerable<Placement> queue)
-            : base(EditorLocale.Text("부지 목록", "Lot list"), 650, 490)
+        internal LotListForm(string world, List<LotEntry> lots, IEnumerable<Placement> queue,
+            Func<LotEntry, bool> canReceive = null, bool building = false)
+            : base(building ? EditorLocale.Text("호실 선택", "Select unit") : EditorLocale.Text("부지 목록", "Lot list"), 650, 490)
         {
+            if (canReceive == null) canReceive = PlacementRules.CanAssign;
             var body = LayoutRows(35, 0, 47);
-            body.Controls.Add(Caption(EditorLocale.Format("{0} · 부지 {1}", lots.Count == 1 ? "{0} · {1} lot" : "{0} · {1} lots",
-                EditorLocale.World(world), lots.Count), true), 0, 0);
             var planned = new HashSet<ulong>(queue.Select(item => item.ZoneId));
+            string countLabel = building
+                ? EditorLocale.Format("{0} · 전체 {1}호실 · 입주 가능 {2}호실", "{0} · {1} units · {2} available",
+                    world, lots.Count, lots.Count(lot => canReceive(lot) && !planned.Contains(lot.ZoneId)))
+                : EditorLocale.Format("{0} · 부지 {1}", lots.Count == 1 ? "{0} · {1} lot" : "{0} · {1} lots",
+                    EditorLocale.World(world), lots.Count);
+            body.Controls.Add(Caption(countLabel, true), 0, 0);
+            if (building) {
+                grid.Columns[0].FillWeight = 46;
+                grid.Columns[1].FillWeight = 20;
+                grid.Columns[2].FillWeight = 34;
+            }
             foreach (LotEntry lot in lots.OrderBy(EditorLocale.Lot, StringComparer.CurrentCultureIgnoreCase))
             {
                 string state = planned.Contains(lot.ZoneId) ? EditorLocale.Text("배치 예정", "Planned") :
-                    PlacementRules.CanAssign(lot) ? EditorLocale.Text("빈 주거", "Vacant residence") :
+                    canReceive(lot) && lot.Status == "occupied" ? EditorLocale.Text("퇴거 예정 · 입주 가능", "Move-out queued · Available") :
+                    canReceive(lot) ? (lot.IsPlex ? EditorLocale.Text("빈 세대 · 입주 가능", "Vacant unit · Available") :
+                        EditorLocale.Text("빈 주거", "Vacant residence")) :
                     lot.Status == "occupied" ? EditorLocale.Text("거주 중", "Occupied") :
-                    lot.Status == "free" && lot.IsPlex && lot.VenueId == 28614UL ? EditorLocale.Text("빈 세대", "Vacant unit") :
+                    lot.Status == "free" && lot.IsPlex && lot.VenueId == 28614UL ? EditorLocale.Text("빈 세대 · 입주 지원 안 됨", "Vacant unit · Unsupported") :
                     lot.Status == "conflict" ? EditorLocale.Text("기록 불일치", "Conflicting records") :
                     lot.Status == "unknown" ? EditorLocale.Text("확인 필요", "Needs review") : EditorLocale.Text("기타 부지", "Other lot");
                 int row = grid.Rows.Add(EditorLocale.Lot(lot), EditorLocale.World(lot.WorldName), state);

@@ -93,7 +93,7 @@ namespace SimsTrayPlanner
             int detailsLeft = portraitWidth + P(16), detailsWidth = Math.Max(1, width - detailsLeft);
             int nameRight = PositionTraitJump(width);
             identity.SetBounds(0, P(3), Math.Max(1, nameRight), P(38));
-            speciesAge.SetBounds(0, identity.Bottom, width, P(23));
+            speciesAge.SetBounds(0, identity.Bottom, width, P(28));
             portrait.SetBounds(0, speciesAge.Bottom + P(5), portraitWidth, portraitHeight);
             int y = portrait.Top, x = detailsLeft, rowWidth = detailsWidth, motiveTop = 0, motiveCount = 0;
             var motives = stateRows.OfType<StateRow>().Where(row => row.IsMotive).ToArray();

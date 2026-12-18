@@ -22,7 +22,7 @@ namespace SimsTrayPlanner
             }
         }
 
-        private async Task OpenLotSimSkills()
+        private async Task OpenLotSimSkills(bool careerOnly = false)
         {
             var subject = SelectedToolSubject();
             if (subject == null) return;
@@ -42,9 +42,9 @@ namespace SimsTrayPlanner
             await FillSimSkillsState(subject, entries);
             if (!IsCurrentToolSubject(subject) || activeLotTool != null) return;
             string title = subject.IsTray ? subject.Reservation.DisplayName : ScheduledHouseholdName(subject.Family);
-            var editor = new SimSkillsWorkspace(title, entries.Select(entry => entry.View), CaptureRelationshipMap);
+            var editor = new SimSkillsWorkspace(title, entries.Select(entry => entry.View), CaptureRelationshipMap, careerOnly);
             editor.Cancelled += CloseLotTool;
-            editor.Applied += async () => await CommitSimSkills(subject, entries);
+            editor.Applied += async () => await CommitSimSkills(subject, entries, careerOnly);
             PresentLotTool(editor);
             editor.AnimateOpen();
         }
@@ -87,7 +87,7 @@ namespace SimsTrayPlanner
                 FirstName = first == null ? sim.FirstName ?? "" : first.FirstName,
                 LastName = last == null ? sim.LastName ?? "" : last.LastName,
                 ThumbnailPath = portrait, CanRename = CompatibleSave && canRename,
-                Species = EditorLabels.OccultSpecies(sim.OccultTypes) ?? SpeciesName(sim.SpeciesCode), Age = AgeName(sim.AgeFlags)
+                Species = EditorLabels.SimOccultSpecies(sim) ?? SpeciesName(sim.SpeciesCode), Age = AgeName(sim.AgeFlags)
             };
             foreach (var source in sim.Skills.OrderBy(skill => EditorLabels.Skill(skill.TuningId), StringComparer.CurrentCultureIgnoreCase)) {
                 var pending = entry.Pending.LastOrDefault(item => item.SkillId == source.TuningId);
@@ -113,6 +113,16 @@ namespace SimsTrayPlanner
                     Level = level, Maximum = view.LearnableSkills.Contains(id) ? (int?)maximum : null });
             }
             entry.View = view;
+            view.RefreshSkillOptions = () => {
+                if (!CompatibleSave || !EditorFeatures.SkillEdits || sim.IsDeceased || sim.SpeciesCode.GetValueOrDefault() > 1) {
+                    view.LearnableSkills = new ulong[0];
+                    return;
+                }
+                ulong originalAge = sim.AgeFlags.GetValueOrDefault(), targetAge = TraitEditingAge(entry);
+                view.LearnableSkills = SkillCatalog.Learnable(originalAge)
+                    .Where(skill => SkillCatalog.CanLearn(skill, targetAge)).ToArray();
+            };
+            view.RefreshSkillOptions();
             return entry;
         }
 
@@ -160,11 +170,11 @@ namespace SimsTrayPlanner
             return result.ToArray();
         }
 
-        private async Task CommitSimSkills(LotToolSubject subject, List<SimSkillsEntry> members)
+        private async Task CommitSimSkills(LotToolSubject subject, List<SimSkillsEntry> members, bool careerOnly = false)
         {
-            var panel = activeLotTool;
+            var panel = activeLotTool as SimSkillsWorkspace;
             if (busy || panel == null || !IsCurrentToolSubject(subject)) return;
-            var traitIssue = members.Select(member => member.View.ValidateTraitChanges == null ? null : member.View.ValidateTraitChanges())
+            var traitIssue = careerOnly ? null : members.Select(member => member.View.ValidateTraitChanges == null ? null : member.View.ValidateTraitChanges())
                 .FirstOrDefault(message => !String.IsNullOrWhiteSpace(message));
             if (traitIssue != null) {
                 SetNotice(traitIssue);
@@ -174,46 +184,65 @@ namespace SimsTrayPlanner
             var current = EditQueue();
             var plan = Queue();
             var draft = current.ToList();
-            var added = members.Where(member => member.Addition != null).ToDictionary(member => member.Addition.WorkId);
-            foreach (var edit in current.Where(item => item.TrayMember != null && added.ContainsKey(item.TrayMember.WorkId))) {
-                var member = added[edit.TrayMember.WorkId];
-                var retained = (edit.TrayMember.MemberEdits ?? new EditorSaveChange[0]).Where(item => !IsSimSkillsNameOrLevel(item));
-                var copy = DraftRecoveryState.CopyChange(edit);
-                copy.TrayMember.MemberEdits = retained.Concat(SimSkillEdits(member, 0, member.View)).ToArray();
-                draft[draft.IndexOf(edit)] = copy;
-            }
-
-            var originalMembers = members.Where(member => member.Addition == null).ToArray();
-            var originalIds = new HashSet<ulong>(originalMembers.Select(member => member.Sim.Id));
-            var replacement = originalMembers.SelectMany(member => SimSkillEdits(member, subject.Family.Id, member.View)).ToArray();
-            Predicate<EditorSaveChange> replaces = edit => IsSimSkillsNameOrLevel(edit) && originalIds.Contains(edit.SimId.Value);
             Placement revised = null;
             int index = subject.IsTray ? plan.IndexOf(subject.Reservation) : -1;
-            if (subject.IsTray) {
-                if (index < 0) return;
-                revised = DraftRecoveryState.CopyPlacement(subject.Reservation);
-                revised.MemberEdits = (revised.MemberEdits ?? new EditorSaveChange[0]).Where(item => !replaces(item)).Concat(replacement).ToArray();
+            if (subject.IsTray && index < 0) return;
+            if (!careerOnly) {
+                var added = members.Where(member => member.Addition != null).ToDictionary(member => member.Addition.WorkId);
+                foreach (var edit in current.Where(item => item.TrayMember != null && added.ContainsKey(item.TrayMember.WorkId))) {
+                    var member = added[edit.TrayMember.WorkId];
+                    var retained = (edit.TrayMember.MemberEdits ?? new EditorSaveChange[0]).Where(item => !IsSimSkillsNameOrLevel(item));
+                    var copy = DraftRecoveryState.CopyChange(edit);
+                    copy.TrayMember.MemberEdits = retained.Concat(SimSkillEdits(member, 0, member.View)).ToArray();
+                    draft[draft.IndexOf(edit)] = copy;
+                }
+
+                var originalMembers = members.Where(member => member.Addition == null).ToArray();
+                var originalIds = new HashSet<ulong>(originalMembers.Select(member => member.Sim.Id));
+                var replacement = originalMembers.SelectMany(member => SimSkillEdits(member, subject.Family.Id, member.View)).ToArray();
+                Predicate<EditorSaveChange> replaces = edit => IsSimSkillsNameOrLevel(edit) && originalIds.Contains(edit.SimId.Value);
+                if (subject.IsTray) {
+                    revised = DraftRecoveryState.CopyPlacement(subject.Reservation);
+                    revised.MemberEdits = (revised.MemberEdits ?? new EditorSaveChange[0]).Where(item => !replaces(item)).Concat(replacement).ToArray();
+                }
+                else {
+                    draft.RemoveAll(edit => edit.HouseholdId == subject.Family.Id && replaces(edit));
+                    draft.AddRange(replacement);
+                }
             }
-            else {
-                draft.RemoveAll(edit => edit.HouseholdId == subject.Family.Id && replaces(edit));
-                draft.AddRange(replacement);
-            }
-            UpdateSimSkillsStateDraft(subject, members, draft);
+            UpdateSimSkillsStateDraft(subject, members, draft, careerOnly);
             if ((revised == null || DraftRecoveryFile.SamePlacement(revised, subject.Reservation)) &&
                 DraftRecoveryFile.SameEdits(current, draft)) {
-                CloseLotTool();
+                await ReloadAppliedSimSkills(subject, members, panel);
                 return;
             }
             var placements = plan.Select(item => revised != null && item == subject.Reservation ? revised : item);
             if (!await ValidateWorkspaceDraft(draft, placements) || !IsCurrentToolSubject(subject) || activeLotTool != panel) return;
-            RememberDraftEdit(L("심·기술 편집", "Edit Sims and skills"));
-            if (revised != null) plan[index] = revised;
+            RememberDraftEdit(careerOnly ? L("직업·학교 편집", "Edit careers and school") : L("심·기술 편집", "Edit Sims and skills"));
+            if (revised != null) {
+                plan[index] = revised;
+                subject.Reservation = revised;
+            }
             current.Clear();
             current.AddRange(draft);
-            CloseLotTool();
             MarkDraftChanged();
             RefreshWorld();
-            SetNotice(L("심·기술 변경을 적용했습니다. 새 슬롯을 저장하면 반영됩니다.", "Sim and skill edits applied. Save a new slot to finalize."));
+            if (!await ReloadAppliedSimSkills(subject, members, panel)) return;
+            panel.CaptureMap();
+            SetNotice(careerOnly ?
+                L("직업·학교 변경을 적용했습니다. 계속 편집하거나 새 슬롯을 저장하세요.", "Career and school changes applied. Continue editing or save a new slot.") :
+                L("심·기술 변경을 적용했습니다. 계속 편집하거나 새 슬롯을 저장하세요.", "Sim and skill changes applied. Continue editing or save a new slot."));
+        }
+
+        private async Task<bool> ReloadAppliedSimSkills(LotToolSubject subject, List<SimSkillsEntry> members, SimSkillsWorkspace panel)
+        {
+            var refreshed = SimSkillsRoster(subject);
+            await FillSimSkillsState(subject, refreshed);
+            if (!IsCurrentToolSubject(subject) || activeLotTool != panel) return false;
+            members.Clear();
+            members.AddRange(refreshed);
+            panel.AcceptAppliedChanges(members.Select(member => member.View));
+            return true;
         }
     }
 }

@@ -177,8 +177,9 @@ namespace SimsTrayPlanner
                 {
                     SetSteadyPartner(first, secondId, request.Dating.Value);
                     SetSteadyPartner(second, firstId, request.Dating.Value);
-                    CaptureImportedSocialEdit(imports, request.First, firstId, first);
-                    CaptureImportedSocialEdit(imports, request.Second, secondId, second);
+                    UpdateSteadyTree(FamilyTree(records), firstId, secondId, request.Dating.Value);
+                    CaptureImportedSocialEdit(records.Root, imports, request.First, firstId, first);
+                    CaptureImportedSocialEdit(records.Root, imports, request.Second, secondId, second);
                 }
                 applied.Add(result);
             }
@@ -202,12 +203,13 @@ namespace SimsTrayPlanner
             return id;
         }
 
-        private static EditorSaveMessage RequireHousedSim(SaveRecords records, ulong id)
+        private static EditorSaveMessage RequireHousedSim(SaveRecords records, ulong id, bool allowConvertedGhost = false)
         {
             var sim = Find(records.Sims, id, "관계 대상 심");
             ulong householdId = sim.Number(4, 1);
             EditorSaveMessage household, zone;
-            if (!CanEditRelationshipOf(sim) || !records.Families.TryGetValue(householdId, out household) ||
+            bool convertedGhost = (allowConvertedGhost || records.NewlyConvertedGhosts.Contains(id)) && sim.Number(60, 0) <= 1;
+            if ((!CanEditRelationshipOf(sim) && !convertedGhost) || !records.Families.TryGetValue(householdId, out household) ||
                 household.Number(26, 0) != 0 || household.Number(35, 0) != 0 ||
                 !records.Zones.TryGetValue(household.Number(4, 1), out zone) || zone.Number(6, 1) != householdId ||
                 household.Message(11) == null || !household.Message(11).FixedIds(1).Contains(id))
@@ -302,7 +304,32 @@ namespace SimsTrayPlanner
             list.SetFixedIds(1, ids);
         }
 
-        private static void CaptureImportedSocialEdit(Dictionary<string, TrayImport> imports, SocialSimReference source,
+        private static void UpdateSteadyTree(EditorSaveMessage tree, ulong firstId, ulong secondId, bool active)
+        {
+            var first = FindTreeNode(tree, firstId);
+            var second = FindTreeNode(tree, secondId);
+            if (first == null || second == null) return; // Pre-live graphs are rebuilt from SimInfo on game load.
+            UpdateSteadyTreeEdge(first, firstId, secondId, active);
+            UpdateSteadyTreeEdge(second, secondId, firstId, active);
+        }
+
+        private static void UpdateSteadyTreeEdge(EditorSaveMessage node, ulong owner, ulong other, bool active)
+        {
+            const ulong steadyFlag = 16;
+            var row = TreeEdge(node, other);
+            if (row == null)
+            {
+                if (active) AddTreeEdge(node, owner, other, steadyFlag);
+                return;
+            }
+            ulong flags = row.Number(3, 0);
+            ulong updated = active ? flags | steadyFlag : flags & ~steadyFlag;
+            if (updated == flags) return;
+            if (updated == 0) node.RemoveMessage(4, row);
+            else row.SetNumber(3, 0, updated);
+        }
+
+        private static void CaptureImportedSocialEdit(EditorSaveMessage root, Dictionary<string, TrayImport> imports, SocialSimReference source,
             ulong id, EditorSaveMessage result)
         {
             if (source.TrayFile == null) return;
@@ -310,6 +337,7 @@ namespace SimsTrayPlanner
             if (!import.Sims[id].WithoutFields(72).Serialize().SequenceEqual(result.WithoutFields(72).Serialize()))
                 throw new InvalidDataException("사교 관계와 무관한 Tray 심 데이터가 변경되었습니다.");
             import.Sims[id] = EditorSaveMessage.Parse(result.Serialize());
+            import.CaptureAppliedSocialTree(root, id);
         }
 
         private static void VerifySocialRelationship(SaveRecords records, AppliedSocialRelationship edit)

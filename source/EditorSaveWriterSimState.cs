@@ -12,6 +12,9 @@ namespace SimsTrayPlanner
         public SimMotiveChange[] Motives;
         public ulong? AgeStage, MoodPresetId, OccultType;
         internal SimTraitChange[] Traits;
+        internal SimCareerChange[] Careers;
+        internal bool? SchoolDroppedOut;
+        internal int? SchoolGrade;
     }
 
     internal sealed class SimMotiveChange
@@ -27,6 +30,12 @@ namespace SimsTrayPlanner
         internal SimLifeStageCatalog.TeenCareerCompatibility TeenCareerCompatibility;
         public ulong? MoodId;
         public uint? MoodIntensity;
+        internal string CareerAdditionBlockedReason;
+        internal readonly List<SimCareerSnapshot> Careers = new List<SimCareerSnapshot>();
+        internal bool? SchoolDroppedOut;
+        internal string SchoolEnrollmentBlockedReason;
+        internal int? SchoolGrade;
+        internal string SchoolGradeBlockedReason;
         public readonly Dictionary<ulong, float> Motives = new Dictionary<ulong, float>();
         public readonly Dictionary<ulong, float> EditorMoodlets = new Dictionary<ulong, float>();
     }
@@ -125,7 +134,7 @@ namespace SimsTrayPlanner
             public ulong Id;
             public float? Age;
             public ulong? LifeStage;
-            public byte[] LifeStageCareers, OccultTracker;
+            public byte[] LifeStageCareers, OccultTracker, DeathTracker;
             public byte[] Commodities;
             public byte[] Traits;
             public List<TraitKnowledgeEdit> TraitKnowledge;
@@ -156,6 +165,9 @@ namespace SimsTrayPlanner
             if (IsFiniteStateValue(elapsed) && elapsed >= 0) state.ElapsedDays = elapsed;
             state.AgeWillRandomize = record.Number(71, 0) != 0;
             state.TeenCareerCompatibility = SimLifeStageCatalog.ReadTeenCareerCompatibility(record);
+            ReadCareers(record, state);
+            ReadSchoolEnrollment(record, state);
+            ReadSchoolGrade(record, state);
             if (CanEditRelationshipOf(record) && state.ElapsedDays.HasValue)
                 state.MaxElapsedDays = SimStateCatalog.MaxAgeDays(record.Number(8, 0), state.AgeWillRandomize ? null : state.ElapsedDays);
             ulong mood = record.Number(41, 1), intensity = record.Number(42, 0);
@@ -196,10 +208,18 @@ namespace SimsTrayPlanner
             ValidateSocialEndpoint(state.Sim);
             var motives = state.Motives ?? new SimMotiveChange[0];
             if (!state.AgeStage.HasValue && !state.OccultType.HasValue && !state.ElapsedDays.HasValue && !state.MoodPresetId.HasValue && motives.Length == 0 &&
-                (state.Traits == null || state.Traits.Length == 0))
+                (state.Traits == null || state.Traits.Length == 0) && (state.Careers == null || state.Careers.Length == 0) &&
+                !state.SchoolDroppedOut.HasValue && !state.SchoolGrade.HasValue)
                 throw KinshipProblem("저장할 심 상태 변경이 없습니다.", "There are no Sim state changes to save.");
             if (state.AgeStage.HasValue && !SimLifeStageCatalog.IsKnownStage(state.AgeStage.Value))
                 throw KinshipProblem("지원되는 나이 단계를 선택해 주세요.", "Select a supported life stage.");
+            if (state.SchoolDroppedOut.HasValue && state.AgeStage.HasValue && state.AgeStage.Value != SimLifeStageCatalog.Teen)
+                throw CareerProblem("고등학교 재학 상태는 청소년만 설정할 수 있습니다.", "Only teens can change high school enrollment.");
+            if (state.SchoolGrade.HasValue &&
+                (state.SchoolGrade.Value < 1 || state.SchoolGrade.Value > 5 || state.SchoolDroppedOut == true ||
+                 (state.AgeStage.HasValue && !SimSchoolCatalog.IsStudentAge(state.AgeStage.Value))))
+                throw CareerProblem("재학 예정인 어린이 또는 청소년 심의 F~A 등급을 선택해 주세요.",
+                    "Choose an F–A school grade for a child or teen who will be enrolled.");
             ValidateOccultStateRequest(state.OccultType);
             if (state.ElapsedDays.HasValue && (!IsFiniteStateValue(state.ElapsedDays.Value) || state.ElapsedDays.Value < 0))
                 throw KinshipProblem("경과 일수에 0 이상인 숫자를 입력하세요.", "Enter a valid, nonnegative number of elapsed days.");
@@ -211,6 +231,7 @@ namespace SimsTrayPlanner
             if (state.MoodPresetId.HasValue && !SimStateCatalog.Moods.Any(option => option.Id == state.MoodPresetId.Value))
                 throw KinshipProblem("사용할 수 있는 무드렛을 선택해 주세요.", "Select a supported moodlet.");
             ValidateTraits(state.Traits);
+            ValidateCareerRequests(state.Careers);
         }
 
         private static List<AppliedSimState> ApplySimStates(SaveRecords records, IEnumerable<SimStateChange> requests,
@@ -224,8 +245,14 @@ namespace SimsTrayPlanner
                 Reserve(touched, "심 상태", id);
                 var expected = new AppliedSimState { Id = id };
                 applied.Add(expected);
+                if (request.Careers != null && request.AgeStage.HasValue)
+                    ApplyCareers(records, sim, request.Careers.Where(item => item.Remove).ToArray(), expected);
                 ApplyLifeStage(records, sim, request.AgeStage, expected);
+                ApplyCareers(records, sim, request.Careers == null || !request.AgeStage.HasValue ?
+                    request.Careers : request.Careers.Where(item => !item.Remove).ToArray(), expected);
                 ApplyTraits(records, sim, request.Traits, expected);
+                ApplySchoolEnrollment(records, sim, request.SchoolDroppedOut, expected);
+                ApplySchoolGrade(records, sim, request.SchoolGrade, expected);
                 if (request.ElapsedDays.HasValue)
                 {
                     var initial = SnapshotSimState(sim);
@@ -236,15 +263,21 @@ namespace SimsTrayPlanner
                     sim.SetNumber(71, 0, 0);
                     expected.Age = request.ElapsedDays.Value;
                 }
-                ApplyOccultState(sim, request.OccultType, expected);
                 var motives = request.Motives ?? new SimMotiveChange[0];
-                if (motives.Length == 0 && !request.MoodPresetId.HasValue) continue;
+                if (motives.Length == 0 && !request.MoodPresetId.HasValue)
+                {
+                    ApplyOccultState(records, sim, request.OccultType, expected);
+                    continue;
+                }
                 var tracker = EnsureChild(EnsureChild(sim, 30), 2);
                 foreach (var edit in motives)
                 {
                     var row = FindStateCommodity(tracker, edit.Id);
                     if (row == null)
                     {
+                        if (request.OccultType.HasValue && request.OccultType.Value != SimOccultCatalog.Human)
+                            throw KinshipProblem("오컬트로 전환하는 심의 초기 욕구는 게임에서 생성됩니다. 욕구 편집은 전환 후 저장된 기록에서 할 수 있습니다.",
+                                "The game initializes needs for converted occults. Edit those needs after the game has saved their records.");
                         if (!MayInitializeTrayMotives(request.Sim, sim))
                             throw KinshipProblem("이 심에게 저장된 해당 욕구 기록이 없습니다.", "This Sim does not have a saved record for the selected need.");
                         row = EditorSaveMessage.Parse(new byte[0]);
@@ -279,6 +312,7 @@ namespace SimsTrayPlanner
                     }
                 }
                 expected.Commodities = tracker.Serialize();
+                ApplyOccultState(records, sim, request.OccultType, expected);
             }
             return applied;
         }
@@ -307,13 +341,17 @@ namespace SimsTrayPlanner
         {
             foreach (var edit in applied)
             {
-                var sim = RequireHousedSim(records, edit.Id);
+                var sim = RequireHousedSim(records, edit.Id, edit.DeathTracker != null);
                 var tracker = OptionalChild(sim.Message(30), 2);
                 if ((edit.Age.HasValue && (sim.Float(13) != edit.Age.Value || sim.Number(71, 0) != 0)) ||
                     (edit.Commodities != null && (tracker == null || !edit.Commodities.SequenceEqual(tracker.Serialize()))))
                     throw KinshipProblem("새 세이브에서 심 상태를 다시 읽은 결과가 일치하지 않습니다.",
                         "The Sim state did not match after re-reading the new save.");
                 VerifyLifeStage(sim, edit);
+                if (edit.LifeStageCareers != null &&
+                    !sim.Message(30, true).Message(12, true).Serialize().SequenceEqual(edit.LifeStageCareers))
+                    throw CareerProblem("설정한 직업 정보를 다시 읽을 수 없습니다.",
+                        "The saved career tracker does not match the requested changes.");
                 VerifyTraits(records, sim, edit);
                 VerifyOccultState(sim, edit);
             }

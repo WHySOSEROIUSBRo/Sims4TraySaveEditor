@@ -48,8 +48,10 @@ namespace SimsTrayPlanner
         public string Name, WorldName, Status, VenueLabel;
         public LotDetails Details;
         public bool IsOrdinaryResidential;
+        public bool IsResidentialPlex;
         internal bool SharedPhysicalLot, HasNeighborhoodLink;
         public bool IsPlex { get { return ActivePlexId != 0 || MasterZoneObjectDataId != 0 || SharedPhysicalLot; } }
+        public bool IsSupportedResidential { get { return IsOrdinaryResidential || IsResidentialPlex; } }
     }
 
     internal sealed class ExistingFamily
@@ -65,8 +67,9 @@ namespace SimsTrayPlanner
     internal sealed class SavedSim
     {
         public ulong Id, HouseholdId, SignificantOtherId, FianceId, SkinToneId;
-        public ulong OccultTypes, ActiveOccultType = 1, PendingOccultType;
+        public ulong OccultTypes, ActiveOccultType = 1, PendingOccultType, DeathType;
         public bool OccultFormAvailable = true, HasOccultAppearance, HasBaseAppearance, HasPregnancy;
+        public bool HasPendingAlienSeed, HasUncopyableAlienAppearance;
         public readonly HashSet<ulong> OccultForms = new HashSet<ulong>();
         public ulong? AgeFlags, GenderFlags, SpeciesCode;
         public string FirstName, LastName, Name, FaceHash, GeneticsHash, OutfitHash;
@@ -203,8 +206,9 @@ namespace SimsTrayPlanner
         {
             var details = LotDetailsData.Load(installationPath);
             foreach (var site in snapshot.Lots.GroupBy(lot => Tuple.Create(lot.WorldId, lot.LotId))) {
-                bool shared = site.Key.Item1 != 0 && site.Key.Item2 != 0 && site.Count() > 1;
-                foreach (LotEntry lot in site) {
+                LotEntry[] units = site.ToArray();
+                bool shared = site.Key.Item1 != 0 && site.Key.Item2 != 0 && units.Length > 1;
+                foreach (LotEntry lot in units) {
                     lot.SharedPhysicalLot = shared;
                     LotDetails info;
                     if (lot.HasNeighborhoodLink && details.TryGetValue(lot.LotDescriptionId, out info) &&
@@ -212,6 +216,21 @@ namespace SimsTrayPlanner
                         lot.Details = info;
                     lot.IsOrdinaryResidential = lot.VenueId == 28614 && lot.Details != null && lot.WorldId != 0 && !lot.IsPlex;
                 }
+                LotEntry first = units[0];
+                // Classic apartments and penthouses are separate home zones sharing one building.
+                // Every unit must have its own nonzero plex number and the same building description and master object.
+                bool residentialPlex = first.WorldId != 0 && first.LotId != 0 &&
+                    first.MasterZoneObjectDataId != 0 && units.All(lot =>
+                        lot.VenueId == 28614 && lot.Details != null && lot.ActivePlexId != 0 &&
+                        lot.MasterZoneObjectDataId == first.MasterZoneObjectDataId &&
+                        lot.LotDescriptionId == first.LotDescriptionId && lot.NeighborhoodId == first.NeighborhoodId) &&
+                    units.Select(lot => lot.ActivePlexId).Distinct().Count() == units.Length;
+                if (residentialPlex)
+                    foreach (LotEntry unit in units)
+                    {
+                        unit.IsResidentialPlex = true;
+                        unit.VenueLabel = "아파트·펜트하우스";
+                    }
             }
         }
 
@@ -271,7 +290,8 @@ namespace SimsTrayPlanner
         private static void ReadSimAttributes(Message record, SavedSim sim)
         {
             Message attributes = record.Child(30);
-            sim.IsDeceased = attributes.Child(7).Number(1) != 0;
+            sim.DeathType = attributes.Child(7).Number(1);
+            sim.IsDeceased = sim.DeathType != 0;
             try {
                 Message occult = attributes.Child(17);
                 sim.OccultTypes = occult.Number(1);
@@ -288,11 +308,15 @@ namespace SimsTrayPlanner
                 sim.HasPregnancy = pregnancy.RepeatedIds(2, true).Any(id => id != 0) ||
                     pregnancy.Number(4) != 0 || pregnancy.Number(6) != 0 || record.Float(48).GetValueOrDefault() != 0;
                 sim.HasBaseAppearance = record.HasPayload(18) && record.HasPayload(28) && record.Child(21).Children(1).Any();
+                sim.HasUncopyableAlienAppearance = record.Number(62) != 0 || record.HasField(63) || record.HasField(75) || record.HasField(76);
+                sim.HasPendingAlienSeed = sim.PendingOccultType == SimOccultCatalog.Alien && sim.OccultTypes <= 1 && sim.ActiveOccultType == 1 &&
+                    sim.OccultForms.SetEquals(new[] { SimOccultCatalog.Human }) && occult.Children(3).Count() == 1;
             }
             catch (InvalidDataException) {
                 sim.OccultFormAvailable = false;
             }
             sim.Traits.AddRange(attributes.Child(10).RepeatedIds(1, false).Where(value => value != 0).Distinct());
+            SimOccultCatalog.DetectGhostTrait(sim);
             foreach (Message current in attributes.Child(13).Children(1)) {
                 ulong tuningId = current.Number(1);
                 if (tuningId != 0) sim.Skills.Add(new SavedSkill { TuningId = tuningId, RawValue = current.Float(2) });
@@ -641,6 +665,8 @@ namespace SimsTrayPlanner
                 Field field;
                 return TrySingle(number, out field) && field.Wire == 2 && field.Length != 0;
             }
+
+            public bool HasField(int number) { return fields.ContainsKey(number); }
 
             public string Text(int number)
             {

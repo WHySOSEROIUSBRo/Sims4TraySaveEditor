@@ -122,12 +122,12 @@ namespace SimsTrayPlanner
         internal static bool CanAssign(LotEntry lot)
         {
             return lot != null && lot.VenueId == 28614UL && lot.ZoneId != 0
-                && lot.IsOrdinaryResidential && lot.OccupantId == 0 && lot.Status == "free";
+                && lot.IsSupportedResidential && lot.OccupantId == 0 && lot.Status == "free";
         }
 
         internal static bool CanAssignAfterEviction(LotEntry lot)
         {
-            return lot != null && lot.VenueId == 28614UL && lot.ZoneId != 0 && lot.IsOrdinaryResidential &&
+            return lot != null && lot.VenueId == 28614UL && lot.ZoneId != 0 && lot.IsSupportedResidential &&
                 lot.OccupantId != 0 && lot.Status == "occupied";
         }
 
@@ -137,7 +137,8 @@ namespace SimsTrayPlanner
             if (family == null || family.Members.Count == 0)
                 throw new InvalidOperationException("가구원 정보를 읽은 가족을 선택하세요.");
             if (!CanAssign(lot) && !(evictionQueued && CanAssignAfterEviction(lot)))
-                throw new InvalidOperationException(EditorLocale.Text("비어 있는 일반 주거 부지를 선택하세요.", "Select a vacant ordinary residential lot."));
+                throw new InvalidOperationException(EditorLocale.Text("입주 가능한 빈 주거 부지 또는 아파트 세대를 선택하세요.",
+                    "Select a vacant supported residential lot or apartment unit."));
             if (queue.Any(item => item.ZoneId == lot.ZoneId))
                 throw new InvalidOperationException("이미 배치표에 예약된 부지입니다.");
             if (queue.Any(item => String.Equals(item.TrayFile, family.FileName, StringComparison.OrdinalIgnoreCase)))

@@ -8,9 +8,6 @@ namespace SimsTrayPlanner
     internal static partial class EditorSaveWriter
     {
         private static readonly int[] SimLocationFields = { 2, 3, 25, 31, 32, 37, 47 };
-        // Ordinary Slot19 homes serialize an inactive university configuration too.
-        private static readonly byte[] DefaultUniversityHousing = { 0x08, 0x00, 0x10, 0x80, 0x60, 0x18, 0x00, 0x20, 0x00 };
-
         internal static HashSet<ulong> FindEvictableZones(string source, string expectedSourceSha256)
         {
             CheckFingerprint(expectedSourceSha256);
@@ -58,16 +55,9 @@ namespace SimsTrayPlanner
                 records.Root.Messages(8).Any(street => street.Number(6, 1) == household || street.Number(7, 1) == zoneId))
                 throw new InvalidDataException("세이브에서 플레이 중인 가구나 마지막 플레이 부지는 퇴거할 수 없습니다.");
 
-            ulong world = zone.Number(3, 0, true), physical = zone.Number(4, 0, true), description = zone.Number(12, 1);
-            EditorSaveMessage gameplay = zone.Message(11);
-            EditorSaveMessage university = zone.Message(22);
-            if (lot.Number(7, 1) != StandardResidentialVenue || world == 0 || world > UInt32.MaxValue || physical == 0 ||
-                description == 0 || description != lot.Number(1, 0, true) || zone.Number(18, 0) != 0 || zone.Number(19, 1) != 0 ||
-                zone.Number(21, 0) != 0 || zone.Number(23, 0) != 0 ||
-                (university != null && !university.IsEmpty && !university.Serialize().SequenceEqual(DefaultUniversityHousing)) ||
-                lot.Messages(12).Any() || (gameplay != null && !gameplay.IsEmptyOrDefaultCurfew()) ||
-                records.Zones.Values.Count(row => row.Number(3, 0) == world && row.Number(4, 0) == physical) != 1)
-                throw new InvalidDataException("검증된 일반 주거 부지만 퇴거할 수 있습니다. 세대·임대·진행 중인 부지는 지원하지 않습니다.");
+            ulong world = zone.Number(3, 0, true);
+            if (!IsSupportedResidentialSite(records, zone, lot) || !IsResidentialZoneReady(zone, lot))
+                throw new InvalidDataException("주소와 세대 구조가 확인된 주거 부지만 퇴거할 수 있습니다. 특수 임대·진행 중인 부지는 지원하지 않습니다.");
 
             var scenario = family.Message(33);
             if (family.Number(26, 0) != 0 || family.Number(35, 0) != 0 || (scenario != null && !scenario.IsEmpty))

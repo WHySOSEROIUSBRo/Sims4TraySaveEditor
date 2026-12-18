@@ -22,7 +22,10 @@ namespace SimsTrayPlanner
         private const uint TraitEditFormat = 0x42524453; // SDRB adds selective trait edits.
         private const uint LifeStageFormat = 0x43524453; // SDRC adds life stage and occult form choices.
         private const uint PlayStartFormat = 0x44524453; // SDRD adds the starting household choice.
-        private const uint Format = 0x45524453; // SDRE adds explicit clearing of the starting household.
+        private const uint PlayStartClearFormat = 0x45524453; // SDRE adds explicit clearing of the starting household.
+        private const uint CareerEditFormat = 0x46524453; // SDRF adds career edits.
+        private const uint SchoolEnrollmentFormat = 0x47524453; // SDRG adds high school enrollment edits.
+        private const uint Format = 0x48524453; // SDRH adds school grade edits.
         private const int DigestLength = 32;
         private const int MaximumBytes = 16 * 1024 * 1024;
         private static readonly Encoding Utf8 = new UTF8Encoding(false, true);
@@ -117,7 +120,7 @@ namespace SimsTrayPlanner
                 using (var reader = new BinaryReader(body, Utf8, true))
                 {
                     uint storedFormat = reader.ReadUInt32();
-                    if (storedFormat != Format && storedFormat != PlayStartFormat && storedFormat != LifeStageFormat &&
+                    if (storedFormat != Format && storedFormat != SchoolEnrollmentFormat && storedFormat != CareerEditFormat && storedFormat != PlayStartClearFormat && storedFormat != PlayStartFormat && storedFormat != LifeStageFormat &&
                         storedFormat != TraitEditFormat && storedFormat != StateEditFormat &&
                         storedFormat != RosterEditFormat && storedFormat != KinshipFormat && storedFormat != TrayMemberFormat &&
                         storedFormat != FamilyRelationshipFormat && storedFormat != SentimentFormat &&
@@ -266,7 +269,7 @@ namespace SimsTrayPlanner
                 PlayStart = topLevel && storedFormat >= PlayStartFormat && reader.ReadBoolean() ? new PlayStartChange {
                     ZoneId = reader.ReadUInt64(), HouseholdId = reader.ReadUInt64(),
                     TrayFile = ReadText(reader), TraySha256 = ReadText(reader),
-                    Clear = storedFormat >= Format && reader.ReadBoolean()
+                    Clear = storedFormat >= PlayStartClearFormat && reader.ReadBoolean()
                 } : null
             };
         }
@@ -396,6 +399,18 @@ namespace SimsTrayPlanner
                 foreach (var trait in change.Traits) { writer.Write(trait.Id); writer.Write(trait.Add); }
             WriteNumber(writer, change.AgeStage);
             WriteNumber(writer, change.OccultType);
+            writer.Write(change.Careers == null ? 0 : change.Careers.Length);
+            if (change.Careers != null)
+                foreach (var career in change.Careers) {
+                    writer.Write(career.CareerId);
+                    writer.Write(career.TrackId);
+                    writer.Write(career.Level);
+                    writer.Write(career.Remove);
+                }
+            writer.Write(change.SchoolDroppedOut.HasValue);
+            if (change.SchoolDroppedOut.HasValue) writer.Write(change.SchoolDroppedOut.Value);
+            writer.Write(change.SchoolGrade.HasValue);
+            if (change.SchoolGrade.HasValue) writer.Write(change.SchoolGrade.Value);
         }
 
         private static SimStateChange ReadSimState(BinaryReader reader, uint storedFormat)
@@ -419,6 +434,19 @@ namespace SimsTrayPlanner
                 change.AgeStage = ReadNumber(reader);
                 change.OccultType = ReadNumber(reader);
             }
+            if (storedFormat >= CareerEditFormat) {
+                int careers = ReadCount(reader, DraftRecoveryState.MaximumCareerEdits);
+                if (careers != 0) {
+                    change.Careers = new SimCareerChange[careers];
+                    for (int index = 0; index < careers; index++)
+                        change.Careers[index] = new SimCareerChange {
+                            CareerId = reader.ReadUInt64(), TrackId = reader.ReadUInt64(),
+                            Level = reader.ReadInt32(), Remove = reader.ReadBoolean()
+                        };
+                }
+            }
+            if (storedFormat >= SchoolEnrollmentFormat && reader.ReadBoolean()) change.SchoolDroppedOut = reader.ReadBoolean();
+            if (storedFormat >= Format && reader.ReadBoolean()) change.SchoolGrade = reader.ReadInt32();
             return change;
         }
 

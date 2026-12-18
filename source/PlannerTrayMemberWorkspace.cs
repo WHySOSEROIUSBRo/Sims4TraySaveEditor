@@ -38,7 +38,7 @@ namespace SimsTrayPlanner
             donor.SimThumbnailPaths.TryGetValue(sim.Id, out photo);
             return new FamilyWorkspaceMember {
                 Key = sim.Id.ToString(CultureInfo.InvariantCulture), Name = sim.Name, ThumbnailPath = photo, SourceName = donor.Name,
-                Species = EditorLabels.OccultSpecies(sim.OccultTypes) ?? SpeciesName(sim.SpeciesCode), Age = AgeName(sim.AgeFlags),
+                Species = EditorLabels.SimOccultSpecies(sim) ?? SpeciesName(sim.SpeciesCode), Age = AgeName(sim.AgeFlags),
                 Status = L("감정 · 미확인\r\n욕구 · 미확인", "Mood · Unverified\r\nNeeds · Unverified"),
                 Skills = String.Join(Environment.NewLine, sim.Skills.Select(skill => EditorLabels.DescribeSkill(skill.TuningId, skill.RawValue))),
                 Traits = String.Join(Environment.NewLine, sim.Traits.Select(EditorLabels.Trait))

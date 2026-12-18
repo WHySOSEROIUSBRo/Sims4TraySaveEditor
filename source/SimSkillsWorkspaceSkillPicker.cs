@@ -24,8 +24,7 @@ namespace SimsTrayPlanner
             CloseSkillPicker();
             var member = selected;
             if (member == null || !addSkill.Enabled) return;
-            var known = new HashSet<ulong>(member.Skills.Where(skill => !skill.IsNew || !skill.Removed).Select(skill => skill.Id));
-            var available = member.LearnableSkills.Where(id => !known.Contains(id)).Select(id => {
+            var available = member.LearnableSkills.Select(id => {
                 string korean, english;
                 SkillCatalog.TryGetName(id, false, out korean);
                 SkillCatalog.TryGetName(id, true, out english);
@@ -49,12 +48,14 @@ namespace SimsTrayPlanner
                 AccessibleName = L("기술 검색 결과", "Skill search results") };
             var footerRow = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft, WrapContents = false };
             var learn = new RelationshipChip(L("추가", "Add")) { Name = "ConfirmSimSkill", Width = P(69), Height = P(30) };
+            var closePicker = new RelationshipChip(L("닫기", "Close")) { Name = "CloseSimSkillPicker", Width = P(53), Height = P(30) };
+            closePicker.Click += (sender, args) => CloseSkillPicker();
             var level = new ComboBox { Name = "ChooseNewSkillLevel", Width = P(58), DropDownStyle = ComboBoxStyle.DropDownList,
                 Font = MapStyle.Body, AccessibleName = L("추가할 기술 레벨", "Level for new skill") };
             var caption = Caption(L("레벨", "Level"));
             caption.AutoSize = true;
             caption.Margin = new Padding(P(2), P(7), P(2), 0);
-            footerRow.Controls.AddRange(new Control[] { learn, level, caption });
+            footerRow.Controls.AddRange(new Control[] { learn, level, caption, closePicker });
             panel.Controls.Add(title, 0, 0);
             panel.Controls.Add(search, 0, 1);
             panel.Controls.Add(results, 0, 2);
@@ -82,7 +83,8 @@ namespace SimsTrayPlanner
             };
             Action filter = () => {
                 string[] words = search.Text.Split((char[])null, StringSplitOptions.RemoveEmptyEntries);
-                var matches = available.Where(option => words.All(word =>
+                var known = new HashSet<ulong>(member.Skills.Where(skill => !skill.IsNew || !skill.Removed).Select(skill => skill.Id));
+                var matches = available.Where(option => !known.Contains(option.Id) && words.All(word =>
                     option.SearchText.IndexOf(word, StringComparison.CurrentCultureIgnoreCase) >= 0)).ToArray();
                 results.BeginUpdate();
                 results.Items.Clear();
@@ -104,8 +106,8 @@ namespace SimsTrayPlanner
                 }
                 skill.Level = (int)level.SelectedItem;
                 skill.Removed = false;
-                CloseSkillPicker();
                 RefreshSkillList();
+                filter();
             };
             search.TextChanged += (sender, args) => filter();
             results.SelectedIndexChanged += (sender, args) => chooseLevels();

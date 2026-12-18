@@ -16,6 +16,15 @@ namespace SimsTrayPlanner
 
         private async Task FillSimSkillsState(LotToolSubject subject, List<SimSkillsEntry> entries)
         {
+            Task traitLabels = EditorLabels.PrepareTraits(profile);
+            bool traitsReady = true;
+            if (traitLabels.Status != TaskStatus.RanToCompletion) {
+                SetBusy(true, L("특성·직업 튜닝과 모드 설정을 확인하는 중입니다.", "Checking trait and career tuning and mod overrides."));
+                try { await traitLabels; }
+                catch (Exception) { traitsReady = false; }
+                finally { if (!IsDisposed) SetBusy(false, null); }
+                if (!IsCurrentToolSubject(subject)) return;
+            }
             if (!subject.IsTray && simStatesSource != subject.Save) {
                 SetBusy(true, L("심 상태를 읽는 중입니다.", "Reading Sim state."));
                 try {
@@ -30,15 +39,6 @@ namespace SimsTrayPlanner
                 finally { if (!IsDisposed) SetBusy(false, null); }
             }
             if (!IsCurrentToolSubject(subject)) return;
-            Task traitLabels = EditorLabels.PrepareTraits(profile);
-            bool traitsReady = true;
-            if (traitLabels.Status != TaskStatus.RanToCompletion) {
-                SetBusy(true, L("특성 이름과 모드 설정을 확인하는 중입니다.", "Checking trait names and mod overrides."));
-                try { await traitLabels; }
-                catch (Exception) { traitsReady = false; }
-                finally { if (!IsDisposed) SetBusy(false, null); }
-                if (!IsCurrentToolSubject(subject)) return;
-            }
             var queued = EditQueue().Where(edit => edit.SimState != null).ToDictionary(
                 edit => SocialPairs.SimKey(edit.SimState.Sim), edit => edit.SimState, StringComparer.OrdinalIgnoreCase);
             foreach (var entry in entries) {
@@ -47,7 +47,10 @@ namespace SimsTrayPlanner
                 SimStateChange pending;
                 queued.TryGetValue(SocialPairs.SimKey(entry.Reference(subject.Tray)), out pending);
                 FillStateFields(entry, known, pending);
+                if (entry.View.RefreshSkillOptions != null) entry.View.RefreshSkillOptions();
                 FillSimSkillsTraits(entry, pending, traitsReady);
+                FillSimSkillsCareers(entry, known, pending, traitsReady);
+                FillSimSkillsSchool(entry, known, pending, traitsReady);
             }
         }
 
@@ -113,6 +116,9 @@ namespace SimsTrayPlanner
                 updateDays(shownAge);
                 FillOccultChoices(entry, occult, shownAge);
                 if (entry.View.RefreshTraitOptions != null) entry.View.RefreshTraitOptions();
+                if (entry.View.RefreshSkillOptions != null) entry.View.RefreshSkillOptions();
+                if (entry.View.RefreshCareerOptions != null) entry.View.RefreshCareerOptions();
+                if (entry.View.RefreshSchoolOptions != null) entry.View.RefreshSchoolOptions();
                 return true;
             };
             string mood = saved == null || !saved.MoodId.HasValue ? null : SimStateCatalog.MoodName(saved.MoodId.Value);
@@ -155,18 +161,28 @@ namespace SimsTrayPlanner
 
         private void FillOccultChoices(SimSkillsEntry entry, SimSkillsStateField field, ulong age)
         {
+            field.BrowseOptions = true;
             field.Options.Clear();
-            foreach (var option in SimOccultCatalog.Choices(entry.Sim, age))
-                field.Options.Add(new SimSkillsStateOption { Value = option.Id, Label = L(option.Korean, option.English) });
-            if (field.Value != field.Original && !field.Options.Any(option => option.Value == field.Original)) {
+            foreach (var option in SimOccultCatalog.BrowseChoices(entry.Sim, age)) {
+                string reason = option.Id == field.Original ? null : CompatibleSave ?
+                    SimOccultCatalog.BlockReason(entry.Sim, age, option.Id) :
+                    L("현재 세이브에서는 변경할 수 없습니다.", "This save cannot be edited.");
+                string label = option.Id == field.Original && entry.Sim.SpeciesCode.GetValueOrDefault() > 1 ?
+                    entry.View.Species : L(option.Korean, option.English);
+                field.Options.Add(new SimSkillsStateOption { Value = option.Id, Label = label,
+                    BlockReason = reason });
+            }
+            if (!field.Options.Any(option => option.Value == field.Original))
                 field.Options.Add(new SimSkillsStateOption { Value = field.Original.GetValueOrDefault(), Label = entry.View.Species });
+            if (!field.Options.Any(option => option.Value == field.Value)) {
                 field.Options.Add(new SimSkillsStateOption { Value = field.Value.GetValueOrDefault(),
                     Label = L("전환 예정", "Pending change"),
                     BlockReason = L("현재는 이 전환을 적용할 수 없습니다.", "This transition is currently unavailable.") });
             }
-            field.CanEdit = CompatibleSave && field.Options.Count > 1;
-            field.BlockReason = L("현재 저장된 종족과 오컬트 상태를 유지합니다. 전환 항목은 설치 팩과 저장된 외형에 따라 표시됩니다.",
-                "The current species and occult state are preserved. Choices depend on installed packs and stored forms.");
+            field.CanEdit = CompatibleSave && (field.Value != field.Original ||
+                field.Options.Any(option => option.Value != field.Original && option.BlockReason == null));
+            field.BlockReason = L("오컬트 종족과 외형 목록을 확인합니다. 선택할 수 없는 항목에는 사유가 표시됩니다.",
+                "Browse occult species and forms. Unavailable choices display their reason.");
         }
 
         private static decimal? StateNumber(float? value)
@@ -175,36 +191,52 @@ namespace SimsTrayPlanner
                 Math.Abs(value.Value) < (float)Decimal.MaxValue ? (decimal?)value.Value : null;
         }
 
+        private static bool NeedsStateTuning(EditorSaveChange change)
+        {
+            var state = change.SimState;
+            return state != null && (state.AgeStage.HasValue || state.OccultType.HasValue ||
+                state.SchoolDroppedOut.HasValue || state.SchoolGrade.HasValue ||
+                (state.Traits != null && state.Traits.Length != 0) ||
+                (state.Careers != null && state.Careers.Length != 0));
+        }
+
         private static void UpdateSimSkillsStateDraft(LotToolSubject subject, IEnumerable<SimSkillsEntry> members,
-            List<EditorSaveChange> draft)
+            List<EditorSaveChange> draft, bool careerOnly = false)
         {
             foreach (var entry in members) {
                 var target = entry.Reference(subject.Tray);
                 var edit = draft.FirstOrDefault(item => item.SimState != null && SocialPairs.IsSameSim(item.SimState.Sim, target));
-                var stage = entry.View.State.FirstOrDefault(field => field.Key == LifeStageKey && field.CanEdit);
-                var occult = entry.View.State.FirstOrDefault(field => field.Key == OccultKey && field.CanEdit);
-                var elapsed = entry.View.State.FirstOrDefault(field => field.Key == ElapsedDaysKey && field.CanEdit);
-                var mood = entry.View.State.FirstOrDefault(field => field.Key == MoodPresetKey && field.CanEdit);
-                var updated = new SimStateChange { Sim = target,
-                    AgeStage = edit == null ? null : edit.SimState.AgeStage,
-                    OccultType = edit == null ? null : edit.SimState.OccultType,
-                    ElapsedDays = edit == null ? null : edit.SimState.ElapsedDays, MoodPresetId = edit == null ? null : edit.SimState.MoodPresetId };
-                if (stage != null) updated.AgeStage = stage.Value != stage.Original ? (ulong?)stage.Value : null;
-                if (occult != null) updated.OccultType = occult.Value != occult.Original ? (ulong?)occult.Value : null;
-                if (elapsed != null) updated.ElapsedDays = elapsed.Value != elapsed.Original ? (float?)elapsed.Value : null;
-                if (mood != null) updated.MoodPresetId = mood.Value.HasValue && mood.Value.Value != 0 ? (ulong?)mood.Value.Value : null;
-                var motives = (edit == null ? null : edit.SimState.Motives) ?? new SimMotiveChange[0];
-                var byId = motives.ToDictionary(item => item.Id);
-                foreach (var field in entry.View.State.Where(item => item.CanEdit && item.Key.StartsWith(MotiveKeyPrefix, StringComparison.Ordinal))) {
-                    ulong id = UInt64.Parse(field.Key.Substring(MotiveKeyPrefix.Length), CultureInfo.InvariantCulture);
-                    if (field.Value.HasValue && field.Value != field.Original)
-                        byId[id] = new SimMotiveChange { Id = id, Value = (float)field.Value.Value };
-                    else byId.Remove(id);
+                var updated = edit == null ? new SimStateChange { Sim = target } : DraftRecoveryState.CopyChange(edit).SimState;
+                ulong? previousAge = updated.AgeStage;
+                if (!careerOnly) {
+                    var stage = entry.View.State.FirstOrDefault(field => field.Key == LifeStageKey && field.CanEdit);
+                    var occult = entry.View.State.FirstOrDefault(field => field.Key == OccultKey && field.CanEdit);
+                    var elapsed = entry.View.State.FirstOrDefault(field => field.Key == ElapsedDaysKey && field.CanEdit);
+                    var mood = entry.View.State.FirstOrDefault(field => field.Key == MoodPresetKey && field.CanEdit);
+                    if (stage != null) updated.AgeStage = stage.Value != stage.Original ? (ulong?)stage.Value : null;
+                    if (occult != null) updated.OccultType = occult.Value != occult.Original ? (ulong?)occult.Value : null;
+                    if (elapsed != null) updated.ElapsedDays = elapsed.Value != elapsed.Original ? (float?)elapsed.Value : null;
+                    if (mood != null) updated.MoodPresetId = mood.Value.HasValue && mood.Value.Value != 0 ? (ulong?)mood.Value.Value : null;
+                    var motives = (updated.Motives ?? new SimMotiveChange[0]).ToDictionary(item => item.Id);
+                    foreach (var field in entry.View.State.Where(item => item.CanEdit && item.Key.StartsWith(MotiveKeyPrefix, StringComparison.Ordinal))) {
+                        ulong id = UInt64.Parse(field.Key.Substring(MotiveKeyPrefix.Length), CultureInfo.InvariantCulture);
+                        if (field.Value.HasValue && field.Value != field.Original)
+                            motives[id] = new SimMotiveChange { Id = id, Value = (float)field.Value.Value };
+                        else motives.Remove(id);
+                    }
+                    updated.Motives = motives.Values.OrderBy(item => item.Id).ToArray();
+                    updated.Traits = SimSkillsTraitEdits(entry.View);
                 }
-                updated.Motives = byId.Values.OrderBy(item => item.Id).ToArray();
-                updated.Traits = SimSkillsTraitEdits(entry.View);
-                bool empty = updated.Motives.Length == 0 && updated.Traits.Length == 0 &&
-                    !updated.AgeStage.HasValue && !updated.OccultType.HasValue &&
+                if (careerOnly || updated.AgeStage != previousAge) {
+                    updated.Careers = SimSkillsCareerEdits(entry.View, updated.Careers);
+                    updated.SchoolDroppedOut = SimSkillsSchoolEdit(entry.View);
+                    updated.SchoolGrade = SimSkillsSchoolGradeEdit(entry.View);
+                }
+                bool empty = (updated.Motives == null || updated.Motives.Length == 0) &&
+                    (updated.Traits == null || updated.Traits.Length == 0) &&
+                    (updated.Careers == null || updated.Careers.Length == 0) &&
+                    !updated.AgeStage.HasValue && !updated.OccultType.HasValue && !updated.SchoolDroppedOut.HasValue &&
+                    !updated.SchoolGrade.HasValue &&
                     !updated.ElapsedDays.HasValue && !updated.MoodPresetId.HasValue;
                 if (edit == null) {
                     if (!empty) draft.Add(new EditorSaveChange { SimState = updated });
